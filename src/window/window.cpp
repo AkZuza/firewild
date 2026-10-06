@@ -3,6 +3,7 @@
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
 #include <chrono>
+#include <iostream>
 
 Window::Window(const std::string& title, const uint32_t width, const uint32_t height)
     : m_title(title), m_width(width), m_height(height)
@@ -35,6 +36,10 @@ void Window::OnStart()
 
 void Window::OnUpdate(double delta)
 {
+    glClearColor(0.4f, 0.3f, 0.9f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    std::cout << "Delta time: " << delta << std::endl;
 }
 
 void Window::onEnd()
@@ -43,6 +48,8 @@ void Window::onEnd()
 
 Window::~Window()
 {
+    glfwDestroyWindow(m_glfwWindow);
+    glfwTerminate();
 }
 
 void Window::Run()
