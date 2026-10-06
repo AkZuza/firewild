@@ -13,4 +13,4 @@ find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
 
 target_link_libraries(trasi PRIVATE glfw OpenGL GLU)
-target_include_directories(trasi PRIVATE "src/include")
+target_include_directories(trasi PRIVATE "src/include" "src")
