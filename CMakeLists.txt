@@ -6,10 +6,11 @@ set(CXX_STANDARD_REQUIRED TRUE)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
-file(GLOB_RECURSE TRASI_SOURCE_FILES "src/**.cpp" "src/**.h")
+file(GLOB_RECURSE TRASI_SOURCE_FILES "src/**.cpp" "src/**.h" "src/gl.c")
 add_executable(trasi ${TRASI_SOURCE_FILES})
 
 find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
 
-target_link_libraries(trasi PRIVATE glfw3 OpenGL)
+target_link_libraries(trasi PRIVATE glfw OpenGL GLU)
+target_include_directories(trasi PRIVATE "src/include")
