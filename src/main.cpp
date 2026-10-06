@@ -1,7 +1,9 @@
-#include <iostream>
+#include "window/window.h"
 
 int main(int argc, char **argv)
 {
-    std::cout << "Hello, World" << std::endl;
+    Window window("TRASI", 1280, 720);
+    window.Run();
+
     return 0;
 }
