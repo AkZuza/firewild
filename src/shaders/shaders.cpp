@@ -1,4 +1,5 @@
 #include "shaders.h"
+#include <iostream>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -35,6 +36,29 @@ void Shader::AddFromBytes(const std::vector<char> &bytes, ShaderType type)
     const char *source = bytes.data();
     glShaderSource(shader, 1, &source, nullptr);
     glCompileShader(shader);
+
+    GLint compile_status;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compile_status);
+
+    if (compile_status == GL_FALSE)
+    {
+        std::string shader_type_string = type == ShaderType::VertexShader ? "Vertex Shader" : "Fragment Shader";
+        std::cerr << shader_type_string << " : " << m_shaders.size()+1 << "Compilation Failed\n";
+        std::cerr << "Compile Log\n";
+
+        GLint log_length;
+        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_length);
+        std::string log;
+        log.reserve(log_length);
+        
+        GLsizei written = 0;
+        glGetShaderInfoLog(shader, log_length, &written, (GLchar*)log.data()); 
+        
+        std::cerr << log << std::endl;
+        glDeleteShader(shader);
+
+        return;
+    }
 
     m_shaders.push_back(shader);
 }
