@@ -11,6 +11,7 @@ add_executable(trasi ${TRASI_SOURCE_FILES})
 
 find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(glm REQUIRED)
 
-target_link_libraries(trasi PRIVATE glfw OpenGL GLU)
+target_link_libraries(trasi PRIVATE glfw OpenGL glm)
 target_include_directories(trasi PRIVATE "src/include" "src")
