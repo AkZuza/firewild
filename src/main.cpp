@@ -1,9 +1,32 @@
-#include "window/window.h"
+#include <chrono>
 
-int main(int argc, char **argv)
-{
-    Window window("TRASI", 1280, 720);
-    window.Run();
+#include <imgui.h>
 
+#include "core/app.h"
+#include "core/window.h"
+
+int main() {
+    fw::Window window("FireWild - wildfire spread", 1600, 900);
+    if (!window.ok()) return 1;
+
+    fw::App app;
+    if (!app.init(window.handle(), window.aspect())) return 1;
+
+    auto last = std::chrono::steady_clock::now();
+    while (window.running()) {
+        window.beginFrame();
+
+        auto now = std::chrono::steady_clock::now();
+        float dt = std::chrono::duration<float>(now - last).count();
+        last = now;
+
+        const bool uiMouse = ImGui::GetIO().WantCaptureMouse;
+        app.handleInput(dt, uiMouse, window.consumeScroll());
+        app.update(dt);
+        app.render(window.aspect());
+        app.ui();
+
+        window.endFrame();
+    }
     return 0;
 }

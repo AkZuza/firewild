@@ -1,0 +1,262 @@
+#include "core/app.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#include <imgui.h>
+
+#include "render/mesh.h"
+#include "render/terrain.h"
+#include "sim/serial_sim.h"
+#include "sim/spread.h"
+#include "sim/thread_sim.h"
+
+namespace fw {
+
+namespace {
+std::string asset(const char* rel) { return std::string(FIREWILD_ASSET_DIR) + "/" + rel; }
+double now_ms() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+bool App::init(GLFWwindow* window, float aspect) {
+    m_window = window;
+
+    m_backends.push_back(std::make_unique<SerialSimulation>());
+    m_backends.push_back(std::make_unique<OpenMPSimulation>());
+    m_backends.push_back(std::make_unique<ThreadedSimulation>());
+
+    if (!m_shader.load(asset("shaders/tree.vert"), asset("shaders/tree.frag")) ||
+        !m_meshShader.load(asset("shaders/mesh.vert"), asset("shaders/mesh.frag"))) {
+        std::fprintf(stderr, "[app] shader load failed\n");
+        return false;
+    }
+
+    // Prefer a real model dropped at assets/models/tree.obj, else procedural.
+    if (load_obj(asset("models/tree.obj"), m_mesh))
+        std::printf("[app] loaded model assets/models/tree.obj (%zu verts)\n", m_mesh.vertices.size());
+    else {
+        m_mesh = make_tree();
+        std::printf("[app] using procedural tree (drop assets/models/tree.obj to override)\n");
+    }
+
+    buildWorld();  // needs grid size to size the instance buffer
+    m_renderer.create(m_mesh, m_grid.count());
+    rebuildInstances();
+    (void)aspect;
+    return true;
+}
+
+void App::buildWorld() {
+    generate(m_grid, m_pendingW, m_pendingH, m_worldSeed);
+    // Ground + water follow the freshly generated heightfield.
+    m_terrain.upload(make_terrain(m_grid, m_spacing));
+    m_water.upload(make_water(m_grid, m_spacing));
+    // Centre the camera over the field and frame it.
+    m_cam.target = glm::vec3(0, 1.0f, 0);
+    m_cam.distance = std::max(m_pendingW, m_pendingH) * m_spacing * 0.8f;
+    // Light the first fire at the centre so there's always something to watch.
+    ignite(m_grid, m_pendingW / 2, m_pendingH / 2, m_params);
+    m_stepAccum = 0.0;
+    m_paused = (std::getenv("FIREWILD_AUTOPLAY") == nullptr);  // auto-run for demos/tests
+    m_instancesDirty = true;
+}
+
+void App::rebuildInstances() {
+    const int W = m_grid.W, H = m_grid.H;
+    const float ox = (W - 1) * 0.5f * m_spacing;
+    const float oz = (H - 1) * 0.5f * m_spacing;
+    m_instances.clear();
+    m_instances.reserve(m_grid.count());
+    const uint8_t* st = m_grid.curState();
+    const float* fu = m_grid.curFuel();
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const int i = m_grid.idx(x, y);
+            if (static_cast<Cell>(st[i]) == Cell::Empty) continue;
+            InstanceData d;
+            d.offset = glm::vec3(x * m_spacing - ox, m_grid.terrain[i], y * m_spacing - oz);
+            d.scale = glm::vec2(m_grid.treeHeight[i], 0.55f);
+            d.state = static_cast<float>(st[i]);
+            float denom = ignite_fuel(m_grid, m_params, i);
+            d.burn = denom > 0 ? std::min(fu[i] / denom, 1.0f) : 0.0f;
+            m_instances.push_back(d);
+        }
+    }
+    m_renderer.updateInstances(m_instances.data(), static_cast<int>(m_instances.size()));
+    m_instancesDirty = false;
+}
+
+void App::stepOnce() {
+    double t0 = now_ms();
+    m_backends[m_backend]->step(m_grid, m_params);
+    double dt = now_ms() - t0;
+    m_lastStepMs = dt;
+    m_avgStepMs = m_avgStepMs == 0.0 ? dt : m_avgStepMs * 0.9 + dt * 0.1;
+    m_instancesDirty = true;
+}
+
+void App::runBenchmark(int steps) {
+    double t0 = now_ms();
+    for (int i = 0; i < steps; ++i)
+        m_backends[m_backend]->step(m_grid, m_params);
+    double total = now_ms() - t0;
+    m_lastStepMs = total / steps;
+    m_avgStepMs = m_lastStepMs;
+    m_instancesDirty = true;
+}
+
+void App::handleInput(float /*dt*/, bool uiWantsMouse, double scroll) {
+    // Sync wind params from UI each frame.
+    float a = glm::radians(m_windAngleDeg);
+    m_params.windX = std::cos(a) * m_windSpeed;
+    m_params.windZ = std::sin(a) * m_windSpeed;
+
+    if (uiWantsMouse) {
+        m_dragging = false;
+        return;
+    }
+    if (scroll != 0.0) m_cam.zoom(std::pow(0.9f, static_cast<float>(scroll)));
+
+    bool down = glfwGetMouseButton(m_window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    double mx, my;
+    glfwGetCursorPos(m_window, &mx, &my);
+    if (down && !m_dragging) {
+        m_dragging = true;
+        m_lastX = mx;
+        m_lastY = my;
+    } else if (down && m_dragging) {
+        m_cam.orbit(static_cast<float>(mx - m_lastX) * 0.005f,
+                    static_cast<float>(my - m_lastY) * 0.005f);
+        m_lastX = mx;
+        m_lastY = my;
+    } else {
+        m_dragging = false;
+    }
+}
+
+void App::update(float dt) {
+    if (!m_paused) {
+        if (m_unlimited) {
+            stepOnce();  // one step per frame, uncapped by a tick rate
+        } else {
+            m_stepAccum += dt;
+            double interval = 1.0 / std::max(m_stepsPerSec, 0.1f);
+            while (m_stepAccum >= interval) {
+                stepOnce();
+                m_stepAccum -= interval;
+            }
+        }
+    }
+    if (m_instancesDirty) rebuildInstances();
+}
+
+void App::render(float aspect) {
+    const glm::mat4 view = m_cam.view();
+    const glm::mat4 proj = m_cam.proj(aspect);
+    const glm::vec3 light = glm::normalize(glm::vec3(0.4f, 1.0f, 0.3f));
+
+    // 1) Ground (opaque).
+    m_meshShader.use();
+    m_meshShader.setMat4("uView", view);
+    m_meshShader.setMat4("uProj", proj);
+    m_meshShader.setVec3("uLightDir", light);
+    m_meshShader.setFloat("uAlpha", 1.0f);
+    m_terrain.draw();
+
+    // 2) Trees (opaque, instanced).
+    m_shader.use();
+    m_shader.setMat4("uView", view);
+    m_shader.setMat4("uProj", proj);
+    m_shader.setVec3("uLightDir", light);
+    m_renderer.draw();
+
+    // 3) Water (translucent) last, without writing depth so submerged ground
+    //    stays visible through it.
+    if (m_showWater) {
+        m_meshShader.use();
+        m_meshShader.setFloat("uAlpha", 0.6f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        m_water.draw();
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+}
+
+void App::ui() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
+    ImGui::Begin("FireWild");
+
+    ImGui::Text("%.1f FPS  (%.2f ms/frame)", io.Framerate, 1000.0f / io.Framerate);
+    if (ImGui::Checkbox("VSync", &m_vsync))
+        glfwSwapInterval(m_vsync ? 1 : 0);
+
+    ImGui::SeparatorText("Backend");
+    const char* cur = m_backends[m_backend]->name();
+    if (ImGui::BeginCombo("Compute", cur)) {
+        for (int i = 0; i < static_cast<int>(m_backends.size()); ++i) {
+            bool sel = (i == m_backend);
+            if (ImGui::Selectable(m_backends[i]->name(), sel)) m_backend = i;
+            if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::Text("step: %.3f ms  (avg %.3f ms)", m_lastStepMs, m_avgStepMs);
+    double cells = static_cast<double>(m_grid.count());
+    double cps = m_avgStepMs > 0 ? cells / (m_avgStepMs / 1000.0) : 0.0;
+    ImGui::Text("throughput: %.1f M cells/s", cps / 1e6);
+    ImGui::Text("grid: %d x %d = %d cells", m_grid.W, m_grid.H, m_grid.count());
+
+    ImGui::SeparatorText("Run");
+    if (ImGui::Button(m_paused ? "Play" : "Pause")) m_paused = !m_paused;
+    ImGui::SameLine();
+    if (ImGui::Button("Step")) { stepOnce(); }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset fire")) { reset_state(m_grid); ignite(m_grid, m_grid.W/2, m_grid.H/2, m_params); m_instancesDirty = true; }
+    ImGui::Checkbox("Unlimited (1 step/frame)", &m_unlimited);
+    if (!m_unlimited) ImGui::SliderFloat("steps/sec", &m_stepsPerSec, 1.0f, 120.0f, "%.0f");
+    if (ImGui::Button("Benchmark 200 steps")) runBenchmark(200);
+
+    ImGui::SeparatorText("Ignition");
+    if (ImGui::Button("Ignite centre"))
+        ignite(m_grid, m_grid.W / 2, m_grid.H / 2, m_params), m_instancesDirty = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Ignite random")) {
+        int rx = static_cast<int>(rand01(m_grid.tick, 7, 3, m_worldSeed) * m_grid.W);
+        int ry = static_cast<int>(rand01(11, m_grid.tick, 5, m_worldSeed) * m_grid.H);
+        ignite(m_grid, rx, ry, m_params);
+        m_instancesDirty = true;
+    }
+
+    ImGui::SeparatorText("Model");
+    ImGui::SliderFloat("wind dir (deg)", &m_windAngleDeg, 0.0f, 360.0f, "%.0f");
+    ImGui::SliderFloat("wind speed", &m_windSpeed, 0.0f, 4.0f, "%.2f");
+    ImGui::SliderFloat("base prob", &m_params.baseProb, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("slope gain", &m_params.slopeGain, 0.0f, 5.0f, "%.2f");
+    ImGui::SliderFloat("burn time", &m_params.burnTime, 1.0f, 30.0f, "%.0f");
+    ImGui::Checkbox("8-neighbourhood", &m_params.moore);
+
+    ImGui::SeparatorText("World");
+    ImGui::Checkbox("show water", &m_showWater);
+    ImGui::SliderInt("width", &m_pendingW, 32, 1024);
+    ImGui::SliderInt("height", &m_pendingH, 32, 1024);
+    if (ImGui::Button("Regenerate")) {
+        buildWorld();
+        m_renderer.create(m_mesh, m_grid.count());  // grid size changed -> resize buffers
+        rebuildInstances();
+    }
+
+    ImGui::End();
+}
+
+} // namespace fw
