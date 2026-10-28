@@ -12,6 +12,7 @@
 
 #include "render/mesh.h"
 #include "render/terrain.h"
+#include "sim/compute_sim.h"
 #include "sim/serial_sim.h"
 #include "sim/spread.h"
 #include "sim/thread_sim.h"
@@ -32,6 +33,11 @@ bool App::init(GLFWwindow* window, float aspect) {
     m_backends.push_back(std::make_unique<SerialSimulation>());
     m_backends.push_back(std::make_unique<OpenMPSimulation>());
     m_backends.push_back(std::make_unique<ThreadedSimulation>());
+    {
+        auto gpu = std::make_unique<ComputeSimulation>(asset("shaders/fire.comp"));
+        if (gpu->ok()) m_backends.push_back(std::move(gpu));
+        else std::fprintf(stderr, "[app] compute backend unavailable, skipping\n");
+    }
 
     if (!m_shader.load(asset("shaders/tree.vert"), asset("shaders/tree.frag")) ||
         !m_meshShader.load(asset("shaders/mesh.vert"), asset("shaders/mesh.frag"))) {
@@ -50,6 +56,15 @@ bool App::init(GLFWwindow* window, float aspect) {
     buildWorld();  // needs grid size to size the instance buffer
     m_renderer.create(m_mesh, m_grid.count());
     rebuildInstances();
+
+    // Optional: start on a specific backend (0=Serial..3=Compute), for demos/tests.
+    if (const char* bsel = std::getenv("FIREWILD_BACKEND")) {
+        int i = std::atoi(bsel);
+        if (i >= 0 && i < static_cast<int>(m_backends.size())) {
+            m_backend = i;
+            m_backends[i]->notifyStateChanged();
+        }
+    }
     (void)aspect;
     return true;
 }
@@ -67,6 +82,7 @@ void App::buildWorld() {
     m_stepAccum = 0.0;
     m_paused = (std::getenv("FIREWILD_AUTOPLAY") == nullptr);  // auto-run for demos/tests
     m_instancesDirty = true;
+    for (auto& b : m_backends) b->notifyWorldChanged();  // GPU re-uploads static+state
 }
 
 void App::rebuildInstances() {
@@ -95,20 +111,29 @@ void App::rebuildInstances() {
 }
 
 void App::stepOnce() {
+    auto* b = m_backends[m_backend].get();
     double t0 = now_ms();
-    m_backends[m_backend]->step(m_grid, m_params);
-    double dt = now_ms() - t0;
+    b->step(m_grid, m_params);
+    double wall = now_ms() - t0;
+    double dev = b->deviceStepMs();            // >= 0 for GPU backends
+    double dt = dev >= 0.0 ? dev : wall;
     m_lastStepMs = dt;
     m_avgStepMs = m_avgStepMs == 0.0 ? dt : m_avgStepMs * 0.9 + dt * 0.1;
     m_instancesDirty = true;
 }
 
 void App::runBenchmark(int steps) {
+    auto* b = m_backends[m_backend].get();
     double t0 = now_ms();
-    for (int i = 0; i < steps; ++i)
-        m_backends[m_backend]->step(m_grid, m_params);
+    double devSum = 0.0;
+    bool hasDev = false;
+    for (int i = 0; i < steps; ++i) {
+        b->step(m_grid, m_params);
+        double d = b->deviceStepMs();
+        if (d >= 0.0) { devSum += d; hasDev = true; }
+    }
     double total = now_ms() - t0;
-    m_lastStepMs = total / steps;
+    m_lastStepMs = hasDev ? devSum / steps : total / steps;  // GPU: kernel time only
     m_avgStepMs = m_lastStepMs;
     m_instancesDirty = true;
 }
@@ -206,12 +231,17 @@ void App::ui() {
     if (ImGui::BeginCombo("Compute", cur)) {
         for (int i = 0; i < static_cast<int>(m_backends.size()); ++i) {
             bool sel = (i == m_backend);
-            if (ImGui::Selectable(m_backends[i]->name(), sel)) m_backend = i;
+            if (ImGui::Selectable(m_backends[i]->name(), sel)) {
+                m_backend = i;
+                m_backends[i]->notifyStateChanged();  // GPU resyncs host state on activation
+            }
             if (sel) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
     }
-    ImGui::Text("step: %.3f ms  (avg %.3f ms)", m_lastStepMs, m_avgStepMs);
+    bool gpu = m_backends[m_backend]->deviceStepMs() >= 0.0;
+    ImGui::Text("step: %.3f ms  (avg %.3f ms)%s", m_lastStepMs, m_avgStepMs,
+                gpu ? "  [GPU kernel]" : "");
     double cells = static_cast<double>(m_grid.count());
     double cps = m_avgStepMs > 0 ? cells / (m_avgStepMs / 1000.0) : 0.0;
     ImGui::Text("throughput: %.1f M cells/s", cps / 1e6);
@@ -222,19 +252,31 @@ void App::ui() {
     ImGui::SameLine();
     if (ImGui::Button("Step")) { stepOnce(); }
     ImGui::SameLine();
-    if (ImGui::Button("Reset fire")) { reset_state(m_grid); ignite(m_grid, m_grid.W/2, m_grid.H/2, m_params); m_instancesDirty = true; }
+    if (ImGui::Button("Reset fire")) {
+        reset_state(m_grid);
+        ignite(m_grid, m_grid.W / 2, m_grid.H / 2, m_params);
+        for (auto& b : m_backends) b->notifyStateChanged();
+        m_instancesDirty = true;
+    }
     ImGui::Checkbox("Unlimited (1 step/frame)", &m_unlimited);
     if (!m_unlimited) ImGui::SliderFloat("steps/sec", &m_stepsPerSec, 1.0f, 120.0f, "%.0f");
     if (ImGui::Button("Benchmark 200 steps")) runBenchmark(200);
 
     ImGui::SeparatorText("Ignition");
-    if (ImGui::Button("Ignite centre"))
-        ignite(m_grid, m_grid.W / 2, m_grid.H / 2, m_params), m_instancesDirty = true;
+    bool ignited = false;
+    if (ImGui::Button("Ignite centre")) {
+        ignite(m_grid, m_grid.W / 2, m_grid.H / 2, m_params);
+        ignited = true;
+    }
     ImGui::SameLine();
     if (ImGui::Button("Ignite random")) {
         int rx = static_cast<int>(rand01(m_grid.tick, 7, 3, m_worldSeed) * m_grid.W);
         int ry = static_cast<int>(rand01(11, m_grid.tick, 5, m_worldSeed) * m_grid.H);
         ignite(m_grid, rx, ry, m_params);
+        ignited = true;
+    }
+    if (ignited) {
+        for (auto& b : m_backends) b->notifyStateChanged();
         m_instancesDirty = true;
     }
 

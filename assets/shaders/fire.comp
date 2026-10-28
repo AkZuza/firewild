@@ -1,0 +1,100 @@
+#version 430 core
+
+// GPU port of sim/spread.h::step_cell. The integer hash is bit-for-bit the same
+// as the CPU path, so the RNG matches exactly; the float model (exp, etc.) may
+// differ in the last bits from libm, so GPU results track the CPU ones closely
+// but are not guaranteed bit-identical across devices.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly  buffer Terrain    { float terrain[]; };
+layout(std430, binding = 1) readonly  buffer TreeHeight { float treeHeight[]; };
+layout(std430, binding = 2) readonly  buffer Moisture   { float moisture[]; };
+layout(std430, binding = 3) readonly  buffer Density    { float density[]; };
+layout(std430, binding = 4) readonly  buffer StateIn    { uint  stateIn[]; };
+layout(std430, binding = 5) writeonly buffer StateOut   { uint  stateOut[]; };
+layout(std430, binding = 6) readonly  buffer FuelIn     { float fuelIn[]; };
+layout(std430, binding = 7) writeonly buffer FuelOut    { float fuelOut[]; };
+
+uniform int  uW;
+uniform int  uH;
+uniform uint uTick;
+uniform uint uSeed;
+uniform vec2 uWind;       // (windX, windZ)
+uniform float uWindGain;
+uniform float uSlopeGain;
+uniform float uBaseProb;
+uniform float uBurnTime;
+uniform int  uMoore;      // 1 = 8-neighbourhood
+
+const uint UNBURNT = 0u;
+const uint BURNING = 1u;
+const uint BURNT   = 2u;
+const uint EMPTY   = 3u;
+
+uint hash_u32(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16; return x;
+}
+
+float rand01(int x, int y, uint tick, uint seed) {
+    uint h = hash_u32(uint(x) * 73856093u ^ uint(y) * 19349663u ^ tick * 83492791u ^ seed);
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+
+int idx(int x, int y) { return y * uW + x; }
+
+float neighbour_prob(int x, int y, int nx, int ny) {
+    int me = idx(x, y);
+    int nb = idx(nx, ny);
+    float dx = float(x - nx);
+    float dz = float(y - ny);
+    float inv = 1.0 / sqrt(dx * dx + dz * dz);
+    dx *= inv; dz *= inv;
+    float windF  = exp(uWindGain * (uWind.x * dx + uWind.y * dz));
+    float slopeF = exp(uSlopeGain * (terrain[me] - terrain[nb]) * inv);
+    float prob = uBaseProb * windF * slopeF * (1.0 - moisture[me]) * density[me];
+    return clamp(prob, 0.0, 1.0);
+}
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= uW || y >= uH) return;
+    int i = idx(x, y);
+    uint s = stateIn[i];
+
+    if (s == EMPTY || s == BURNT) { stateOut[i] = s; fuelOut[i] = 0.0; return; }
+
+    if (s == BURNING) {
+        float f = fuelIn[i] - 1.0;
+        if (f <= 0.0) { stateOut[i] = BURNT;   fuelOut[i] = 0.0; }
+        else          { stateOut[i] = BURNING; fuelOut[i] = f;   }
+        return;
+    }
+
+    // UNBURNT: combine ignition chance from every burning neighbour.
+    float survive = 1.0;
+    int x0 = x > 0 ? x - 1 : x;
+    int x1 = x < uW - 1 ? x + 1 : x;
+    int y0 = y > 0 ? y - 1 : y;
+    int y1 = y < uH - 1 ? y + 1 : y;
+    for (int ny = y0; ny <= y1; ++ny) {
+        for (int nx = x0; nx <= x1; ++nx) {
+            if (nx == x && ny == y) continue;
+            if (uMoore == 0 && nx != x && ny != y) continue;
+            if (stateIn[idx(nx, ny)] != BURNING) continue;
+            survive *= (1.0 - neighbour_prob(x, y, nx, ny));
+        }
+    }
+
+    float pIgnite = 1.0 - survive;
+    if (pIgnite > 0.0 && rand01(x, y, uTick, uSeed) < pIgnite) {
+        stateOut[i] = BURNING;
+        fuelOut[i]  = uBurnTime * (0.5 + density[i]) * (0.5 + 0.5 * treeHeight[i]);
+    } else {
+        stateOut[i] = UNBURNT;
+        fuelOut[i]  = 0.0;
+    }
+}

@@ -51,7 +51,8 @@ CUDA backend (optional, once the toolkit is installed):
 ## Layout
 
 ```
-src/sim/      grid data, spread model (shared kernel), backends (serial, OpenMP)
+src/sim/      grid data, spread model (shared kernel), backends (serial,
+              OpenMP, std::thread, GPU compute); fire.comp is the GLSL port
 src/render/   mesh + procedural/OBJ tree, terrain/water meshes, shaders,
               orbit camera, instanced + plain mesh renderers
 src/core/     window (GLFW/GL/ImGui) and the App glue + benchmark UI
@@ -65,20 +66,26 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
 - [x] Real tree model in `assets/models/tree.obj` (Kenney Nature Kit, CC0)
 - [x] `std::thread` tiled backend (persistent worker pool)
 - [x] Ground/terrain heightmesh + translucent water with shorelines
-- [ ] GPU compute-shader backend (ping-pong SSBOs)
+- [x] GPU compute-shader backend (ping-pong SSBOs, GPU-resident state)
 - [ ] CUDA backend with OpenGL interop (zero-copy into the instance buffer)
+- [ ] Write the instance buffer straight from the GPU (drop the readback)
 - [ ] In-app cross-backend determinism check (grid checksum)
 - [ ] Click-to-ignite, grid-size sweep → CSV for scaling plots
 
-### Measured so far (512×512, 300 steps, 16 hardware threads)
+### Measured speedup vs. grid size (16 CPU threads, integrated Iris Xe GPU)
 
-| backend     | ms/step | M cells/s | speedup | result        |
-|-------------|--------:|----------:|--------:|---------------|
-| Serial      |   2.808 |      93.4 |   1.00× | baseline      |
-| OpenMP      |   0.561 |     467.7 |   5.01× | bit-identical |
-| std::thread |   0.595 |     440.3 |   4.72× | bit-identical |
+speedup over the serial baseline; `diff-cells = 0` at every size, i.e. all
+backends — including the GPU — are **bit-identical** to the serial reference:
 
-All backends produce the same grid checksum — the parallel versions are verified
-equal to the serial reference, not merely faster. (~5× rather than ~16× is
-expected: the automaton is memory-bandwidth-bound.)
+| grid   | Serial | OpenMP | std::thread | Compute (GPU)        |
+|--------|-------:|-------:|------------:|---------------------:|
+| 512²   |  1.00× |  5.94× |       5.02× | 3.04× (sync-bound)   |
+| 1024²  |  1.00× |  5.56× |       5.29× | 5.16×                |
+| 2048²  |  1.00× |  6.27× |       6.12× | **6.57× (fastest)**  |
+
+The GPU timer measures just the dispatch (state stays GPU-resident; the per-step
+readback for rendering is excluded). The crossover is the lesson: at small grids
+the GPU is dominated by per-dispatch sync and loses to the CPU; as the grid grows
+it overtakes. CPU speedups sit near ~5–6× rather than 16× because the automaton
+is memory-bandwidth-bound. On a discrete GPU the crossover comes far sooner.
 ```

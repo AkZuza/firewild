@@ -17,6 +17,19 @@ public:
 
     // Advance one generation: read g's current buffer, write the next, swap.
     virtual void step(Grid& g, const SimParams& p) = 0;
+
+    // GPU backends measure the dispatch with a device timer and return it in
+    // milliseconds; CPU backends return < 0, meaning "use the wall-clock time".
+    virtual double deviceStepMs() const { return -1.0; }
+
+    // The host Grid's dynamic state was changed from outside (reset, ignite, a
+    // switch from another backend). A GPU-resident backend must re-upload before
+    // its next step; CPU backends ignore this.
+    virtual void notifyStateChanged() {}
+
+    // The whole world was regenerated (terrain + trees + state). A GPU-resident
+    // backend must re-upload its static buffers too.
+    virtual void notifyWorldChanged() {}
 };
 
 } // namespace fw
