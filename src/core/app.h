@@ -27,6 +27,7 @@ public:
 private:
     void buildWorld();        // (re)generate terrain + trees, reset fire
     void rebuildInstances();  // grid state -> per-instance buffer
+    void applyRelief();       // rescale terrain height by m_reliefScale (Q/E)
     void stepOnce();          // one timed simulation tick
     void runBenchmark(int steps);
 
@@ -52,6 +53,12 @@ private:
     int m_pendingH = 256;
     float m_spacing = 1.0f;
     uint32_t m_worldSeed = 1337u;
+
+    // Terrain relief control (Q/E). m_baseTerrain holds the unscaled heightfield
+    // so repeated rescaling never drifts; m_reliefScale multiplies it.
+    std::vector<float> m_baseTerrain;
+    float m_baseWaterLevel = 0.0f;
+    float m_reliefScale = 1.0f;
 
     // Wind UI (polar) -> SimParams.windX/windZ.
     float m_windAngleDeg = 0.0f;

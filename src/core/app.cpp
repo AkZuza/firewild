@@ -1,10 +1,13 @@
 #include "core/app.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -72,6 +75,11 @@ bool App::init(GLFWwindow* window, float aspect) {
 
 void App::buildWorld() {
     generate(m_grid, m_pendingW, m_pendingH, m_worldSeed);
+    // Keep an unscaled copy of the heightfield so Q/E can rescale relief without
+    // drift, and start each new world at natural relief.
+    m_baseTerrain = m_grid.terrain;
+    m_baseWaterLevel = m_grid.waterLevel;
+    m_reliefScale = 1.0f;
     // Ground + water follow the freshly generated heightfield.
     m_terrain.upload(make_terrain(m_grid, m_spacing));
     m_water.upload(make_water(m_grid, m_spacing));
@@ -122,6 +130,20 @@ void App::rebuildInstances() {
     m_instancesDirty = false;
 }
 
+void App::applyRelief() {
+    // Scale the stored heightfield into the live grid, then rebuild the ground
+    // and water meshes. The sim reads terrain for slope, so steeper relief makes
+    // fire climb faster; the GPU backend re-uploads its static terrain buffer
+    // (notifyStaticChanged) while leaving any in-progress fire untouched.
+    const int n = m_grid.count();
+    for (int i = 0; i < n; ++i) m_grid.terrain[i] = m_baseTerrain[i] * m_reliefScale;
+    m_grid.waterLevel = m_baseWaterLevel * m_reliefScale;
+    m_terrain.upload(make_terrain(m_grid, m_spacing));
+    m_water.upload(make_water(m_grid, m_spacing));
+    for (auto& b : m_backends) b->notifyStaticChanged();
+    m_instancesDirty = true;  // tree base heights follow the new terrain
+}
+
 void App::stepOnce() {
     auto* b = m_backends[m_backend].get();
     double t0 = now_ms();
@@ -150,11 +172,41 @@ void App::runBenchmark(int steps) {
     m_instancesDirty = true;
 }
 
-void App::handleInput(float /*dt*/, bool uiWantsMouse, double scroll) {
+void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
     // Sync wind params from UI each frame.
     float a = glm::radians(m_windAngleDeg);
     m_params.windX = std::cos(a) * m_windSpeed;
     m_params.windZ = std::sin(a) * m_windSpeed;
+
+    // Keyboard: WASD pans the camera over the terrain, Q/E raise/lower relief.
+    // Skipped while ImGui is typing in a field so shortcuts don't fight input.
+    if (!ImGui::GetIO().WantCaptureKeyboard) {
+        auto down = [&](int key) { return glfwGetKey(m_window, key) == GLFW_PRESS; };
+
+        // Pan in the ground plane, relative to where the camera looks, scaled by
+        // zoom distance so it feels the same close up or far out.
+        glm::vec3 fwd = m_cam.target - m_cam.eye();
+        fwd.y = 0.0f;
+        if (glm::length(fwd) > 1e-5f) {
+            fwd = glm::normalize(fwd);
+            glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0, 1, 0)));
+            float pan = m_cam.distance * 0.8f * dt;
+            glm::vec3 move(0.0f);
+            if (down(GLFW_KEY_W)) move += fwd;
+            if (down(GLFW_KEY_S)) move -= fwd;
+            if (down(GLFW_KEY_D)) move += right;
+            if (down(GLFW_KEY_A)) move -= right;
+            if (move != glm::vec3(0.0f)) m_cam.target += move * pan;
+        }
+
+        // Q/E change terrain relief (continuous while held).
+        bool q = down(GLFW_KEY_Q), e = down(GLFW_KEY_E);
+        if (q != e) {
+            m_reliefScale = std::clamp(m_reliefScale + (q ? 1.0f : -1.0f) * 1.5f * dt,
+                                       0.1f, 5.0f);
+            applyRelief();
+        }
+    }
 
     if (uiWantsMouse) {
         m_dragging = false;
@@ -304,6 +356,8 @@ void App::ui() {
     ImGui::Checkbox("8-neighbourhood", &m_params.moore);
 
     ImGui::SeparatorText("World");
+    ImGui::TextDisabled("WASD pan  .  Q/E relief  .  drag/scroll orbit");
+    if (ImGui::SliderFloat("relief", &m_reliefScale, 0.1f, 5.0f, "%.2fx")) applyRelief();
     ImGui::Checkbox("show water", &m_showWater);
     ImGui::SliderInt("width", &m_pendingW, 32, 1024);
     ImGui::SliderInt("height", &m_pendingH, 32, 1024);

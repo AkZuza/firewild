@@ -41,6 +41,9 @@ public:
     void notifyWorldChanged() override {
         m_uploadStatic = m_uploadState = true; m_hostStale = false;
     }
+    // Re-upload the static buffers only; the device-side fire state (which may
+    // be ahead of the host) is left running.
+    void notifyStaticChanged() override { m_uploadStatic = true; }
     // Pull the device state back into the host grid, but only if the GPU has
     // advanced past it since the last sync (the per-step readback is gone).
     void syncToHost(Grid& g) override;
