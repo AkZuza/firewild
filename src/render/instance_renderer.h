@@ -31,6 +31,12 @@ public:
     void updateInstances(const InstanceData* data, int count);
     void draw() const;
 
+    // For the GPU instancing path: the instance buffer can be bound as an SSBO
+    // and filled by a compute shader, then its instance count set directly.
+    GLuint instanceBuffer() const { return m_instVbo; }
+    int capacity() const { return m_capacity; }
+    void setCount(int count) { m_count = count < m_capacity ? count : m_capacity; }
+
 private:
     GLuint m_vao = 0;
     GLuint m_vbo = 0;       // mesh vertices

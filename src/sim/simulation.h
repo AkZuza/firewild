@@ -30,6 +30,12 @@ public:
     // The whole world was regenerated (terrain + trees + state). A GPU-resident
     // backend must re-upload its static buffers too.
     virtual void notifyWorldChanged() {}
+
+    // Flush any device-resident state back into the host Grid. CPU backends keep
+    // the Grid current already, so this is a no-op for them; a GPU backend that
+    // advances the grid on-device without reading it back every step uses this
+    // to resync before the host state is read or another backend takes over.
+    virtual void syncToHost(Grid& g) { (void)g; }
 };
 
 } // namespace fw

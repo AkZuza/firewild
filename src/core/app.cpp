@@ -34,7 +34,8 @@ bool App::init(GLFWwindow* window, float aspect) {
     m_backends.push_back(std::make_unique<OpenMPSimulation>());
     m_backends.push_back(std::make_unique<ThreadedSimulation>());
     {
-        auto gpu = std::make_unique<ComputeSimulation>(asset("shaders/fire.comp"));
+        auto gpu = std::make_unique<ComputeSimulation>(asset("shaders/fire.comp"),
+                                                       asset("shaders/instances.comp"));
         if (gpu->ok()) m_backends.push_back(std::move(gpu));
         else std::fprintf(stderr, "[app] compute backend unavailable, skipping\n");
     }
@@ -89,6 +90,17 @@ void App::rebuildInstances() {
     const int W = m_grid.W, H = m_grid.H;
     const float ox = (W - 1) * 0.5f * m_spacing;
     const float oz = (H - 1) * 0.5f * m_spacing;
+
+    // GPU backend: build the instance buffer on-device and skip the CPU scan and
+    // the host grid entirely (the step left the grid on the GPU).
+    if (auto* gpu = dynamic_cast<ComputeSimulation*>(m_backends[m_backend].get())) {
+        int count = gpu->buildInstances(m_grid, m_renderer.instanceBuffer(),
+                                        m_renderer.capacity(), m_spacing, ox, oz, m_params);
+        m_renderer.setCount(count);
+        m_instancesDirty = false;
+        return;
+    }
+
     m_instances.clear();
     m_instances.reserve(m_grid.count());
     const uint8_t* st = m_grid.curState();
@@ -232,6 +244,7 @@ void App::ui() {
         for (int i = 0; i < static_cast<int>(m_backends.size()); ++i) {
             bool sel = (i == m_backend);
             if (ImGui::Selectable(m_backends[i]->name(), sel)) {
+                m_backends[m_backend]->syncToHost(m_grid);  // flush outgoing GPU state
                 m_backend = i;
                 m_backends[i]->notifyStateChanged();  // GPU resyncs host state on activation
             }
@@ -265,11 +278,13 @@ void App::ui() {
     ImGui::SeparatorText("Ignition");
     bool ignited = false;
     if (ImGui::Button("Ignite centre")) {
+        m_backends[m_backend]->syncToHost(m_grid);  // ignite onto the live fire state
         ignite(m_grid, m_grid.W / 2, m_grid.H / 2, m_params);
         ignited = true;
     }
     ImGui::SameLine();
     if (ImGui::Button("Ignite random")) {
+        m_backends[m_backend]->syncToHost(m_grid);
         int rx = static_cast<int>(rand01(m_grid.tick, 7, 3, m_worldSeed) * m_grid.W);
         int ry = static_cast<int>(rand01(11, m_grid.tick, 5, m_worldSeed) * m_grid.H);
         ignite(m_grid, rx, ry, m_params);

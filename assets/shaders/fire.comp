@@ -45,16 +45,20 @@ float rand01(int x, int y, uint tick, uint seed) {
 
 int idx(int x, int y) { return y * uW + x; }
 
-float neighbour_prob(int x, int y, int nx, int ny) {
-    int me = idx(x, y);
+// Ignition probability from one burning neighbour. The centre-cell terms
+// (elevation/moisture/density) are loop-invariant, so they are read once in
+// main() and passed in here as tElev/moistF/densF. The multiply order is kept
+// identical to the CPU model so GPU results stay bit-for-bit comparable.
+float neighbour_prob(int x, int y, int nx, int ny,
+                     float tElev, float moistF, float densF) {
     int nb = idx(nx, ny);
     float dx = float(x - nx);
     float dz = float(y - ny);
     float inv = 1.0 / sqrt(dx * dx + dz * dz);
     dx *= inv; dz *= inv;
     float windF  = exp(uWindGain * (uWind.x * dx + uWind.y * dz));
-    float slopeF = exp(uSlopeGain * (terrain[me] - terrain[nb]) * inv);
-    float prob = uBaseProb * windF * slopeF * (1.0 - moisture[me]) * density[me];
+    float slopeF = exp(uSlopeGain * (tElev - terrain[nb]) * inv);
+    float prob = uBaseProb * windF * slopeF * moistF * densF;
     return clamp(prob, 0.0, 1.0);
 }
 
@@ -74,7 +78,11 @@ void main() {
         return;
     }
 
-    // UNBURNT: combine ignition chance from every burning neighbour.
+    // UNBURNT: combine ignition chance from every burning neighbour. The
+    // centre-cell properties are the same for every neighbour, so read them once.
+    float tElev  = terrain[i];
+    float moistF = 1.0 - moisture[i];
+    float densF  = density[i];
     float survive = 1.0;
     int x0 = x > 0 ? x - 1 : x;
     int x1 = x < uW - 1 ? x + 1 : x;
@@ -85,7 +93,7 @@ void main() {
             if (nx == x && ny == y) continue;
             if (uMoore == 0 && nx != x && ny != y) continue;
             if (stateIn[idx(nx, ny)] != BURNING) continue;
-            survive *= (1.0 - neighbour_prob(x, y, nx, ny));
+            survive *= (1.0 - neighbour_prob(x, y, nx, ny, tElev, moistF, densF));
         }
     }
 

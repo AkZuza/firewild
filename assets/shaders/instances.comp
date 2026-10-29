@@ -1,0 +1,59 @@
+#version 430 core
+
+// Second GPU pass: turn the simulation grid into the per-instance tree buffer,
+// entirely on the device, so the step no longer has to read the grid back to
+// the host just to rebuild instances on the CPU. One thread per cell; every
+// non-empty cell atomically appends one InstanceData (7 tightly-packed floats,
+// matching render/instance_renderer.h) to the instance buffer. Instance order
+// is unspecified (atomic append), which is fine -- draw order does not matter.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly  buffer Terrain    { float terrain[]; };
+layout(std430, binding = 1) readonly  buffer TreeHeight { float treeHeight[]; };
+layout(std430, binding = 3) readonly  buffer Density    { float density[]; };
+layout(std430, binding = 4) readonly  buffer StateIn    { uint  stateIn[]; };
+layout(std430, binding = 6) readonly  buffer FuelIn     { float fuelIn[]; };
+layout(std430, binding = 8) writeonly buffer Instances  { float inst[]; };
+layout(std430, binding = 9)           buffer Counter    { uint  instCount; };
+
+uniform int   uW;
+uniform int   uH;
+uniform float uSpacing;
+uniform float uOx;         // half-extent offsets so the field is centred
+uniform float uOz;
+uniform float uBurnTime;
+uniform int   uCapacity;   // instance buffer capacity (cells); guards overflow
+
+const uint EMPTY = 3u;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint n = uint(uW) * uint(uH);
+    if (gid >= n) return;
+
+    uint s = stateIn[gid];
+    if (s == EMPTY) return;  // water / rock: no tree
+
+    uint slot = atomicAdd(instCount, 1u);
+    if (slot >= uint(uCapacity)) return;  // never write past the buffer
+
+    int x = int(gid % uint(uW));
+    int y = int(gid / uint(uW));
+    float th = treeHeight[gid];
+    float de = density[gid];
+
+    // Burn glow fraction = remaining fuel / fuel a fresh ignition would carry.
+    // Mirrors spread.h::ignite_fuel so GPU and CPU instancing render identically.
+    float denom = uBurnTime * (0.5 + de) * (0.5 + 0.5 * th);
+    float burn  = denom > 0.0 ? clamp(fuelIn[gid] / denom, 0.0, 1.0) : 0.0;
+
+    uint b = slot * 7u;
+    inst[b + 0u] = float(x) * uSpacing - uOx;  // offset.x
+    inst[b + 1u] = terrain[gid];               // offset.y
+    inst[b + 2u] = float(y) * uSpacing - uOz;  // offset.z
+    inst[b + 3u] = th;                         // scale.x (height)
+    inst[b + 4u] = 0.55;                       // scale.y (radius)
+    inst[b + 5u] = float(s);                   // state
+    inst[b + 6u] = burn;                       // burn
+}
