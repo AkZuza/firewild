@@ -1,6 +1,7 @@
 #include "core/window.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 #include <glad/gl.h>
 #define GLFW_INCLUDE_NONE
@@ -21,6 +22,15 @@ void fw_scroll_cb(GLFWwindow* w, double x, double y) {
 }
 
 Window::Window(const std::string& title, int width, int height) {
+    // On hybrid-graphics (Optimus) systems the GL context defaults to the
+    // integrated GPU. Request NVIDIA PRIME render offload so FireWild runs on
+    // the discrete GPU. These must be set before the GLX vendor library is
+    // selected (i.e. before glfwInit/context creation). overwrite=0 keeps any
+    // value already set in the environment, so the choice can still be forced
+    // from the shell (e.g. __GLX_VENDOR_LIBRARY_NAME=mesa to use the iGPU).
+    setenv("__NV_PRIME_RENDER_OFFLOAD", "1", 0);
+    setenv("__GLX_VENDOR_LIBRARY_NAME", "nvidia", 0);
+
     if (!glfwInit()) {
         std::fprintf(stderr, "[window] glfwInit failed\n");
         return;
