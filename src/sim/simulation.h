@@ -22,6 +22,11 @@ public:
     // milliseconds; CPU backends return < 0, meaning "use the wall-clock time".
     virtual double deviceStepMs() const { return -1.0; }
 
+    // Degree of concurrency the backend runs at, for the benchmark CSV: the
+    // CPU thread count, or 0 for a GPU backend (massively parallel, not a thread
+    // count). Serial is 1.
+    virtual int threadCount() const { return 1; }
+
     // The host Grid's dynamic state was changed from outside (reset, ignite, a
     // switch from another backend). A GPU-resident backend must re-upload before
     // its next step; CPU backends ignore this.

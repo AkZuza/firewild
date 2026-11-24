@@ -3,10 +3,13 @@
 #include <memory>
 #include <vector>
 
+#include <string>
+
 #include "render/camera.h"
 #include "render/gl_shader.h"
 #include "render/instance_renderer.h"
 #include "render/mesh_renderer.h"
+#include "sim/benchmark.h"
 #include "sim/grid.h"
 #include "sim/simulation.h"
 
@@ -19,6 +22,13 @@ namespace fw {
 class App {
 public:
     bool init(GLFWwindow* window, float aspect);
+
+    // If FIREWILD_SWEEP is set, run the benchmark sweep once (writing CSV) and
+    // return true so the caller can exit without entering the interactive loop.
+    // The value may be a comma-separated list of grid sizes, e.g.
+    // FIREWILD_SWEEP=256,512,1024; "1" uses the default sizes.
+    bool runEnvSweep();
+
     void handleInput(float dt, bool uiWantsMouse, double scroll);
     void update(float dt);
     void render(float aspect);
@@ -29,7 +39,8 @@ private:
     void rebuildInstances();  // grid state -> per-instance buffer
     void applyRelief();       // rescale terrain height by m_reliefScale (Q/E)
     void stepOnce();          // one timed simulation tick
-    void runBenchmark(int steps);
+    void runBenchmark();      // fair, non-destructive timing of the current backend
+    void runSweep();          // all backends x grid sizes -> CSV + speedup table
 
     GLFWwindow* m_window = nullptr;
 
@@ -74,6 +85,14 @@ private:
     double m_lastStepMs = 0.0;
     double m_avgStepMs = 0.0;   // exponential moving average
     bool m_vsync = true;
+
+    // Benchmarking (fair: primed, warmed up, multi-trial; see sim/benchmark.h).
+    BenchConfig m_bench;
+    BenchResult m_benchResult;            // last single-backend benchmark
+    bool m_haveBenchResult = false;
+    std::vector<BenchResult> m_sweep;     // last full sweep
+    std::string m_sweepStatus;            // UI line (CSV path / error)
+    std::vector<int> m_sweepSizes = {256, 512, 1024};
 
     // Mouse drag state.
     bool m_dragging = false;

@@ -34,7 +34,11 @@ bool App::init(GLFWwindow* window, float aspect) {
     m_window = window;
 
     m_backends.push_back(std::make_unique<SerialSimulation>());
-    m_backends.push_back(std::make_unique<OpenMPSimulation>());
+    // Three OpenMP scheduling policies, so the imbalanced-workload comparison is
+    // visible head to head (see OpenMPSimulation).
+    m_backends.push_back(std::make_unique<OpenMPSimulation>(OmpSchedule::Static));
+    m_backends.push_back(std::make_unique<OpenMPSimulation>(OmpSchedule::Dynamic));
+    m_backends.push_back(std::make_unique<OpenMPSimulation>(OmpSchedule::Guided));
     m_backends.push_back(std::make_unique<ThreadedSimulation>());
     {
         auto gpu = std::make_unique<ComputeSimulation>(asset("shaders/fire.comp"),
@@ -156,20 +160,81 @@ void App::stepOnce() {
     m_instancesDirty = true;
 }
 
-void App::runBenchmark(int steps) {
+void App::runBenchmark() {
+    // Fair timing of the current backend on the live grid: non-destructive
+    // (the scene is restored afterwards), warmed up, and averaged over trials
+    // with a reported spread. See sim/benchmark.h for why each of those matters.
     auto* b = m_backends[m_backend].get();
-    double t0 = now_ms();
-    double devSum = 0.0;
-    bool hasDev = false;
-    for (int i = 0; i < steps; ++i) {
-        b->step(m_grid, m_params);
-        double d = b->deviceStepMs();
-        if (d >= 0.0) { devSum += d; hasDev = true; }
-    }
-    double total = now_ms() - t0;
-    m_lastStepMs = hasDev ? devSum / steps : total / steps;  // GPU: kernel time only
-    m_avgStepMs = m_lastStepMs;
+    m_benchResult = benchmark_backend(*b, m_grid, m_params, m_bench);
+    m_haveBenchResult = true;
+    m_lastStepMs = m_benchResult.medianMs;
+    m_avgStepMs = m_benchResult.medianMs;
+    // The grid was restored to its pre-benchmark state; make sure the GPU device
+    // copy and the rendered instances match it again.
+    b->notifyStateChanged();
     m_instancesDirty = true;
+}
+
+bool App::runEnvSweep() {
+    const char* env = std::getenv("FIREWILD_SWEEP");
+    if (!env) return false;
+
+    // Parse an optional comma-separated size list; anything non-numeric (e.g.
+    // "1") falls back to the default sizes.
+    std::vector<int> sizes;
+    const std::string s(env);
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t j = s.find(',', i);
+        if (j == std::string::npos) j = s.size();
+        int v = std::atoi(s.substr(i, j - i).c_str());
+        if (v >= 8) sizes.push_back(v);
+        i = j + 1;
+    }
+    if (!sizes.empty()) m_sweepSizes = sizes;
+
+    std::printf("[bench] FIREWILD_SWEEP: grid sizes");
+    for (int sz : m_sweepSizes) std::printf(" %d", sz);
+    std::printf(" | trials=%d steps/trial=%d warmup=%d prime=%d\n",
+                m_bench.trials, m_bench.measureSteps, m_bench.warmupSteps,
+                m_bench.primeSteps);
+    runSweep();
+    return true;
+}
+
+void App::runSweep() {
+    // Compare every backend across a range of grid sizes on an identical, primed
+    // fire, and write the result as CSV for scaling/efficiency plots. Runs on
+    // throwaway grids, so the on-screen world is untouched.
+    std::vector<ISimulation*> sims;
+    sims.reserve(m_backends.size());
+    for (auto& b : m_backends) sims.push_back(b.get());
+
+    const std::string csv = "firewild_bench.csv";
+    m_sweep = run_sweep(sims, m_sweepSizes, m_params, m_bench, m_worldSeed, csv);
+
+    // The sweep resized the GPU backend's device buffers to the last swept grid;
+    // re-sync every backend to our own world so rendering/stepping stays correct.
+    for (auto& b : m_backends) b->notifyWorldChanged();
+    m_instancesDirty = true;
+
+    if (m_sweep.empty()) {
+        m_sweepStatus = "sweep produced no rows";
+    } else {
+        m_sweepStatus = "wrote " + std::to_string(m_sweep.size()) + " rows to " + csv;
+        std::printf("[bench] %s\n", m_sweepStatus.c_str());
+        // Echo a compact table to stdout for logs/screenshots.
+        std::printf("%-22s %6s %8s %8s %8s %8s %9s\n",
+                    "backend", "grid", "med_ms", "stddev", "Mcell/s", "speedup",
+                    "imbalance");
+        for (const auto& r : m_sweep) {
+            std::printf("%-22s %6d %8.3f %8.3f %8.1f %7.2fx",
+                        r.backend.c_str(), r.width, r.medianMs, r.stddevMs,
+                        r.mcellsPerSec, r.speedup);
+            if (r.imbalance > 0.0) std::printf(" %8.2fx\n", r.imbalance);
+            else                   std::printf(" %9s\n", "-");
+        }
+    }
 }
 
 void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
@@ -312,6 +377,17 @@ void App::ui() {
     ImGui::Text("throughput: %.1f M cells/s", cps / 1e6);
     ImGui::Text("grid: %d x %d = %d cells", m_grid.W, m_grid.H, m_grid.count());
 
+    // For the manual thread pool, show how lopsided the static block split is:
+    // the worker owning the fire-front stripe does most of the work, which is
+    // why this backend trails OpenMP dynamic. imbalance = max/mean worker time.
+    if (auto* th = dynamic_cast<ThreadedSimulation*>(m_backends[m_backend].get())) {
+        auto ws = th->lastWorkerStats();
+        ImGui::Text("worker busy: max %.3f / mean %.3f ms  -> %.2fx imbalance",
+                    ws.maxMs, ws.meanMs, ws.imbalance);
+        if (ws.imbalance > 1.5f)
+            ImGui::TextDisabled("(static block split: the fire-front stripe dominates)");
+    }
+
     ImGui::SeparatorText("Run");
     if (ImGui::Button(m_paused ? "Play" : "Pause")) m_paused = !m_paused;
     ImGui::SameLine();
@@ -325,7 +401,47 @@ void App::ui() {
     }
     ImGui::Checkbox("Unlimited (1 step/frame)", &m_unlimited);
     if (!m_unlimited) ImGui::SliderFloat("steps/sec", &m_stepsPerSec, 1.0f, 120.0f, "%.0f");
-    if (ImGui::Button("Benchmark 200 steps")) runBenchmark(200);
+
+    ImGui::SeparatorText("Benchmark");
+    ImGui::SliderInt("trials", &m_bench.trials, 1, 20);
+    ImGui::SliderInt("steps/trial", &m_bench.measureSteps, 10, 500);
+    if (ImGui::Button("Benchmark backend")) runBenchmark();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Fair timing of the current backend on the live grid:\n"
+                          "primed start, warmup, %d trials. Non-destructive.",
+                          m_bench.trials);
+    if (m_haveBenchResult) {
+        const BenchResult& r = m_benchResult;
+        ImGui::Text("median %.3f ms  (+/- %.3f, min %.3f)%s",
+                    r.medianMs, r.stddevMs, r.minMs, r.gpuTimed ? "  [GPU]" : "");
+        ImGui::Text("%.1f M cells/s   checksum %016llx",
+                    r.mcellsPerSec, static_cast<unsigned long long>(r.checksum));
+    }
+    if (ImGui::Button("Sweep all backends -> CSV")) runSweep();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every backend x {256,512,1024} on an identical primed\n"
+                          "fire. Writes firewild_bench.csv (speedup + determinism\n"
+                          "checksum per row). Takes a few seconds.");
+    if (!m_sweepStatus.empty()) ImGui::TextWrapped("%s", m_sweepStatus.c_str());
+    if (!m_sweep.empty()) {
+        // Compact results table; matching checksums across a size = agreement.
+        if (ImGui::BeginTable("sweep", 4,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("backend");
+            ImGui::TableSetupColumn("grid");
+            ImGui::TableSetupColumn("ms/step");
+            ImGui::TableSetupColumn("speedup");
+            ImGui::TableHeadersRow();
+            for (const auto& r : m_sweep) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(r.backend.c_str());
+                ImGui::TableNextColumn(); ImGui::Text("%d", r.width);
+                ImGui::TableNextColumn(); ImGui::Text("%.3f", r.medianMs);
+                ImGui::TableNextColumn(); ImGui::Text("%.2fx", r.speedup);
+            }
+            ImGui::EndTable();
+        }
+    }
 
     ImGui::SeparatorText("Ignition");
     bool ignited = false;

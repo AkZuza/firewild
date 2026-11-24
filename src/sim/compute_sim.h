@@ -35,6 +35,7 @@ public:
     const char* name() const override { return "Compute shader (GPU)"; }
     void step(Grid& g, const SimParams& p) override;
     double deviceStepMs() const override { return m_deviceMs; }
+    int threadCount() const override { return 0; }  // GPU: not a thread count
     // Host grid edited elsewhere -> re-upload before the next step; the GPU copy
     // is no longer ahead of the host.
     void notifyStateChanged() override { m_uploadState = true; m_hostStale = false; }

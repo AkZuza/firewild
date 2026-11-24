@@ -23,6 +23,17 @@ public:
 
     const char* name() const override { return "std::thread (CPU)"; }
     void step(Grid& g, const SimParams& p) override;
+    int threadCount() const override { return m_threads; }
+
+    // Per-worker busy time for the most recent step, exposing load imbalance:
+    // with a static block split, the worker owning the fire-front stripe does
+    // most of the work while the rest idle. imbalance = max/mean (1.0 = perfect,
+    // higher = worse; it caps the achievable speedup).
+    struct WorkerStats {
+        double maxMs = 0.0, minMs = 0.0, meanMs = 0.0, imbalance = 1.0;
+        int workers = 0;
+    };
+    WorkerStats lastWorkerStats() const;
 
 private:
     void worker(int id);
@@ -38,6 +49,11 @@ private:
     const SimParams* m_params = nullptr;
     uint8_t* m_outState = nullptr;
     float* m_outFuel = nullptr;
+
+    // Busy milliseconds each worker spent on its stripe this step. Written by the
+    // workers, read by the main thread after the done-barrier (which synchronises
+    // the writes), so no extra locking is needed.
+    std::vector<double> m_workerMs;
 };
 
 } // namespace fw

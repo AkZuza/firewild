@@ -24,6 +24,15 @@ black (charred)**.
   next, then swaps — no locks, no read/write hazards between cells.
 - **Step time, not frame time.** The UI times just the `step()` call and reports
   **ms/step** and **M cells/s**. Toggle VSync off before benchmarking.
+- **Fair measurement.** Benchmarking (`src/sim/benchmark.*`) primes the fire to a
+  developed front, then runs every backend from that *same* snapshot, with warmup
+  steps discarded and several trials reported as **median ± stddev**. Because the
+  sim is deterministic, all backends process an identical sequence of states, so
+  the comparison is apples-to-apples and reproducible. It is also non-destructive
+  — the on-screen fire is restored afterwards.
+- **Determinism, checked.** Each benchmark row carries an FNV-1a checksum of the
+  final grid. Matching checksums across backends at a given size *prove* they
+  agree — including the GPU (see the sweep output below).
 
 ## Build
 
@@ -42,11 +51,15 @@ CUDA backend (optional, once the toolkit is installed):
 ## Controls
 
 - **Left-drag** orbit · **scroll** zoom.
-- Panel: pick the compute **Backend**, **Play/Pause/Step**, **Benchmark 200
-  steps**, ignite, and tune wind / slope / base probability / burn time / grid
-  size.
+- Panel: pick the compute **Backend**, **Play/Pause/Step**, **Benchmark backend**
+  (fair, non-destructive timing of the current backend), **Sweep all backends →
+  CSV**, ignite, and tune wind / slope / base probability / burn time / grid size.
 - `FIREWILD_AUTOPLAY=1 ./build/firewild` starts the fire running immediately
   (used for demos and screenshots).
+- `FIREWILD_SWEEP=256,512,1024 ./build/firewild` runs the benchmark sweep
+  headless (no interactive window), writes `firewild_bench.csv`, and exits — the
+  reproducible way to regenerate the scaling data below. `FIREWILD_SWEEP=1` uses
+  the default sizes.
 
 ## Layout
 
@@ -69,8 +82,11 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
 - [x] GPU compute-shader backend (ping-pong SSBOs, GPU-resident state)
 - [ ] CUDA backend with OpenGL interop (zero-copy into the instance buffer)
 - [ ] Write the instance buffer straight from the GPU (drop the readback)
-- [ ] In-app cross-backend determinism check (grid checksum)
-- [ ] Click-to-ignite, grid-size sweep → CSV for scaling plots
+- [x] Fair benchmark harness (primed workload, warmup, median ± stddev)
+- [x] Grid-size sweep → CSV for scaling plots (`FIREWILD_SWEEP`, UI button)
+- [x] Cross-backend determinism check (per-row grid checksum)
+- [x] Load-balancing study: selectable OpenMP schedule + per-worker imbalance
+- [ ] Click-to-ignite
 
 ### Measured speedup vs. grid size (16 CPU threads, integrated Iris Xe GPU)
 
@@ -88,4 +104,22 @@ readback for rendering is excluded). The crossover is the lesson: at small grids
 the GPU is dominated by per-dispatch sync and loses to the CPU; as the grid grows
 it overtakes. CPU speedups sit near ~5–6× rather than 16× because the automaton
 is memory-bandwidth-bound. On a discrete GPU the crossover comes far sooner.
-```
+
+### Load balancing: why the CPU backends miss 16×
+
+The workload is deliberately **imbalanced** — only the thin fire *front* runs the
+expensive ignition path (`exp`/`sqrt`), while the vast unburnt/charred interior
+early-outs. So a `static` split that hands each thread one contiguous block
+dumps most of the real work on whichever thread owns the front. The sweep makes
+this visible two ways:
+
+- **Three OpenMP policies** ship as separate backends (`OpenMP static` /
+  `dynamic` / `guided`). On this machine (RTX 3050 laptop, 16 threads), `dynamic`
+  beats `static` by ~35–40% at 1024² (≈7.2× vs ≈5.2×) because it re-hands chunks
+  as the front moves. All three stay bit-identical (same checksum).
+- The hand-rolled `std::thread` pool reports a per-step **imbalance** metric
+  (`max / mean` worker busy time), logged in the CSV and shown live in the UI —
+  direct evidence of the static-split penalty.
+
+Bandwidth *and* imbalance both cap the CPU speedup; the dynamic-vs-static gap
+isolates the imbalance half.
