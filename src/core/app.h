@@ -53,6 +53,8 @@ private:
     void toggleWalk();        // switch between orbit and on-foot exploration
     void dropPin();           // drop a marker at the current ground position
     void drawPins(const glm::mat4& viewProj, const glm::vec3& camRight);
+    void igniteAtCursor();    // right-click: raycast to the terrain and light it
+    bool igniteAtNDC(float ndcx, float ndcy);  // ignite where a screen ray hits
     void spawnAnimals();      // scatter the herd across the land
     void updateAnimals(float dt);  // wander + flee the fire + follow the ground
     void drawAnimals(const glm::mat4& view, const glm::mat4& proj,
@@ -145,6 +147,12 @@ private:
     double m_avgStepMs = 0.0;   // exponential moving average
     bool m_vsync = true;
     float m_time = 0.0f;        // seconds, drives fire flicker / water ripples
+
+    // Last frame's camera transform, kept so right-click picking can cast a ray
+    // from the cursor without recomputing the matrices.
+    glm::mat4 m_lastViewProj{1.0f};
+    bool m_haveView = false;
+    int m_burnBrush = 2;        // ignition brush radius in cells
 
     // Benchmarking (fair: primed, warmed up, multi-trial; see sim/benchmark.h).
     BenchConfig m_bench;

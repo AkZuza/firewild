@@ -248,6 +248,55 @@ void App::drawPins(const glm::mat4& viewProj, const glm::vec3& camRight) {
     glDisable(GL_BLEND);
 }
 
+bool App::igniteAtNDC(float ndcx, float ndcy) {
+    if (!m_haveView) return false;
+
+    // Clip -> a world ray (near and far points through the pixel).
+    glm::mat4 inv = glm::inverse(m_lastViewProj);
+    glm::vec4 pn = inv * glm::vec4(ndcx, ndcy, -1.0f, 1.0f);
+    glm::vec4 pf = inv * glm::vec4(ndcx, ndcy, 1.0f, 1.0f);
+    glm::vec3 origin = glm::vec3(pn) / pn.w;
+    glm::vec3 dir = glm::normalize(glm::vec3(pf) / pf.w - origin);
+
+    // Sphere-trace the heightfield from above: step by the gap to the ground.
+    glm::vec3 p = origin;
+    bool hit = false;
+    float t = 0.0f;
+    for (int i = 0; i < 256; ++i) {
+        p = origin + dir * t;
+        float gap = p.y - terrainHeightAt(p.x, p.z);
+        if (gap < 0.1f) { hit = true; break; }
+        t += std::max(0.4f, gap * 0.7f);
+        if (t > 3000.0f) break;
+    }
+    if (!hit) return false;
+
+    const float ox = (m_grid.W - 1) * 0.5f * m_spacing;
+    const float oz = (m_grid.H - 1) * 0.5f * m_spacing;
+    int gx = std::clamp(static_cast<int>(std::lround((p.x + ox) / m_spacing)), 0, m_grid.W - 1);
+    int gz = std::clamp(static_cast<int>(std::lround((p.z + oz) / m_spacing)), 0, m_grid.H - 1);
+
+    // Light a small brush around the hit (ignite() ignores water/out-of-bounds).
+    m_backends[m_backend]->syncToHost(m_grid);  // onto the live fire state
+    for (int dz = -m_burnBrush; dz <= m_burnBrush; ++dz)
+        for (int dx = -m_burnBrush; dx <= m_burnBrush; ++dx)
+            ignite(m_grid, gx + dx, gz + dz, m_params);
+    for (auto& b : m_backends) b->notifyStateChanged();
+    m_instancesDirty = true;
+    return true;
+}
+
+void App::igniteAtCursor() {
+    if (!m_haveView) return;
+    double mx = 0.0, my = 0.0;
+    glfwGetCursorPos(m_window, &mx, &my);
+    int ww = 0, wh = 0;
+    glfwGetWindowSize(m_window, &ww, &wh);
+    if (ww <= 0 || wh <= 0) return;
+    igniteAtNDC(2.0f * static_cast<float>(mx) / ww - 1.0f,
+                1.0f - 2.0f * static_cast<float>(my) / wh);
+}
+
 void App::spawnAnimals() {
     m_animals.clear();
     if (m_animalCount <= 0 || m_grid.count() == 0) return;
@@ -676,6 +725,11 @@ void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
         m_dragging = false;
         return;
     }
+
+    // Right-click (hold and drag to paint) sets the world alight under the cursor.
+    if (glfwGetMouseButton(m_window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS)
+        igniteAtCursor();
+
     if (scroll != 0.0 && m_camMode == CamMode::Orbit)
         m_cam.zoom(std::pow(0.9f, static_cast<float>(scroll)));
 
@@ -749,6 +803,8 @@ void App::render(float aspect) {
         view = m_cam.view();
         camPos = m_cam.eye();
     }
+    m_lastViewProj = proj * view;  // for right-click terrain picking next frame
+    m_haveView = true;
     const glm::vec3 sun = glm::normalize(glm::vec3(0.5f, 0.72f, 0.35f));
     const glm::vec3 fog = glm::vec3(0.72f, 0.76f, 0.80f);
     const float fireGlow = 0.3f;  // warm wildfire haze on the horizon
@@ -962,6 +1018,8 @@ void App::ui() {
         for (auto& b : m_backends) b->notifyStateChanged();
         m_instancesDirty = true;
     }
+    ImGui::TextDisabled("right-click the terrain to burn (hold + drag to paint)");
+    ImGui::SliderInt("brush", &m_burnBrush, 0, 8);
 
     ImGui::SeparatorText("Model");
     ImGui::SliderFloat("wind dir (deg)", &m_windAngleDeg, 0.0f, 360.0f, "%.0f");

@@ -65,6 +65,9 @@ auto-registers at startup only if a CUDA device is present.
 - **Orbit view:** left-drag orbit · scroll zoom · WASD pan · Q/E relief.
 - **Walk the land:** press **F** (or the *Walk the land* button) to drop onto the
   terrain in first person — WASD to walk, Shift to run, drag to look around.
+- **Burn the world:** **right-click** the terrain to set it alight under the
+  cursor — hold and drag to paint fire across the land. The brush size is in the
+  panel.
 - **Drop a pin:** press **P** to plant a glowing map beacon at your location (or,
   in orbit, at the point you're looking at). Pins are listed in the panel with a
   *clear* button.
@@ -122,7 +125,7 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
       distance haze, HDR bloom
 - [x] On-foot first-person exploration (F) + droppable map pins (P)
 - [x] Wildlife: a deer herd that wanders and flees the fire
-- [ ] Click-to-ignite
+- [x] Click-to-ignite (right-click the terrain, hold to paint)
 
 ### Measured speedup vs. grid size (16 CPU threads, integrated Iris Xe GPU)
 
