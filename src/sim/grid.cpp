@@ -79,7 +79,11 @@ void generate(Grid& g, int width, int height, uint32_t seed) {
                 g.treeHeight[i] = 0.0f;
                 g.state[0][i] = g.state[1][i] = static_cast<uint8_t>(Cell::Empty);
             } else {
-                g.treeHeight[i] = 0.5f + 1.5f * veg;     // visual scale + fuel
+                // Smooth vegetation sets the regional height; a per-tree random
+                // factor then spreads individual trees from stunted to towering,
+                // so each regeneration (seed) gives a different, lumpy canopy.
+                float jitter = rand01(x, y, 0u, seed ^ 0x5bd1e995u);  // 0..1 per tree
+                g.treeHeight[i] = (0.5f + 1.5f * veg) * (0.45f + 1.05f * jitter);
             }
         }
     }

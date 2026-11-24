@@ -90,7 +90,8 @@ src/sim/      grid data, spread model (shared kernel), backends (serial,
 src/render/   mesh + procedural/OBJ tree, terrain/water meshes, shaders,
               orbit camera, instanced + plain mesh renderers
 src/core/     window (GLFW/GL/ImGui) and the App glue + benchmark UI
-assets/       GLSL shaders; drop a real tree at assets/models/tree.obj to override
+assets/       GLSL shaders; procedural layered conifer by default, or set
+              FIREWILD_TREE_OBJ=1 to load assets/models/tree.obj instead
 external/     vendored glad (GL 4.6 core) and tinyobjloader
 ```
 

@@ -54,12 +54,25 @@ void add_cylinder(MeshData& m, float y0, float y1, float radius, int seg,
 } // namespace
 
 MeshData make_tree() {
+    // A layered low-poly conifer: a tapered trunk and four overlapping foliage
+    // tiers (widest at the base, pointed at the crown). More radial segments
+    // than before for a rounder silhouette, and slightly different greens per
+    // tier so the shader's luminance-based tint gives each layer its own shade.
     MeshData m;
-    const glm::vec3 wood(0.34f, 0.22f, 0.11f);
-    const glm::vec3 leaf(0.16f, 0.52f, 0.14f);
-    add_cylinder(m, 0.0f, 0.55f, 0.07f, 8, wood, 0.0f);
-    add_cone(m, 0.45f, 1.15f, 0.34f, 10, leaf, 1.0f);
-    add_cone(m, 0.80f, 1.45f, 0.22f, 10, leaf, 1.0f);
+    const int seg = 12;
+    const glm::vec3 wood(0.33f, 0.21f, 0.11f);
+
+    add_cylinder(m, 0.0f, 0.55f, 0.06f, 8, wood, 0.0f);
+
+    struct Tier { float baseY, apexY, radius; glm::vec3 leaf; };
+    const Tier tiers[] = {
+        {0.30f, 0.80f, 0.46f, {0.13f, 0.40f, 0.12f}},  // bottom, widest, darkest
+        {0.58f, 1.08f, 0.37f, {0.15f, 0.46f, 0.14f}},
+        {0.88f, 1.38f, 0.27f, {0.18f, 0.52f, 0.16f}},
+        {1.18f, 1.75f, 0.16f, {0.22f, 0.58f, 0.18f}},  // top, pointed, brightest
+    };
+    for (const Tier& t : tiers)
+        add_cone(m, t.baseY, t.apexY, t.radius, seg, t.leaf, 1.0f);
     return m;
 }
 

@@ -70,12 +70,13 @@ bool App::init(GLFWwindow* window, float aspect) {
     m_pinShader.load(asset("shaders/pin.vert"), asset("shaders/pin.frag"));
     glGenVertexArrays(1, &m_pinVao);
 
-    // Prefer a real model dropped at assets/models/tree.obj, else procedural.
-    if (load_obj(asset("models/tree.obj"), m_mesh))
+    // Use the procedural layered conifer by default; FIREWILD_TREE_OBJ=1 loads a
+    // real model from assets/models/tree.obj instead.
+    if (std::getenv("FIREWILD_TREE_OBJ") && load_obj(asset("models/tree.obj"), m_mesh))
         std::printf("[app] loaded model assets/models/tree.obj (%zu verts)\n", m_mesh.vertices.size());
     else {
         m_mesh = make_tree();
-        std::printf("[app] using procedural tree (drop assets/models/tree.obj to override)\n");
+        std::printf("[app] using procedural layered conifer (FIREWILD_TREE_OBJ=1 to use the OBJ)\n");
     }
 
     buildWorld();  // needs grid size to size the instance buffer
@@ -814,6 +815,8 @@ void App::ui() {
     ImGui::SliderInt("width", &m_pendingW, 32, 1024);
     ImGui::SliderInt("height", &m_pendingH, 32, 1024);
     if (ImGui::Button("Regenerate")) {
+        // Fresh seed each time -> a different landscape and canopy every click.
+        m_worldSeed = hash_u32(static_cast<uint32_t>(now_ms()) ^ (m_worldSeed * 2654435761u + 1u));
         buildWorld();
         m_renderer.create(m_mesh, m_grid.count());  // grid size changed -> resize buffers
         rebuildInstances();
