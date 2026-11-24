@@ -51,7 +51,59 @@ void add_cylinder(MeshData& m, float y0, float y1, float radius, int seg,
     }
 }
 
+// Append an axis-aligned box centred at c with half-extents h. Flat per-face
+// normals; winding is irrelevant since the app doesn't cull faces.
+void add_box(MeshData& m, glm::vec3 c, glm::vec3 h, glm::vec3 color) {
+    auto V = [&](float x, float y, float z) { return c + glm::vec3(x * h.x, y * h.y, z * h.z); };
+    struct Face { glm::vec3 a, b, c, d, n; };
+    const Face faces[6] = {
+        {V(1, -1, -1), V(1, 1, -1), V(1, 1, 1), V(1, -1, 1), {1, 0, 0}},
+        {V(-1, -1, 1), V(-1, 1, 1), V(-1, 1, -1), V(-1, -1, -1), {-1, 0, 0}},
+        {V(-1, 1, -1), V(-1, 1, 1), V(1, 1, 1), V(1, 1, -1), {0, 1, 0}},
+        {V(-1, -1, 1), V(-1, -1, -1), V(1, -1, -1), V(1, -1, 1), {0, -1, 0}},
+        {V(-1, -1, 1), V(1, -1, 1), V(1, 1, 1), V(-1, 1, 1), {0, 0, 1}},
+        {V(1, -1, -1), V(-1, -1, -1), V(-1, 1, -1), V(1, 1, -1), {0, 0, -1}},
+    };
+    for (const Face& f : faces) {
+        uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        m.vertices.push_back({f.a, f.n, color, 0.0f});
+        m.vertices.push_back({f.b, f.n, color, 0.0f});
+        m.vertices.push_back({f.c, f.n, color, 0.0f});
+        m.vertices.push_back({f.d, f.n, color, 0.0f});
+        m.indices.insert(m.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+}
+
 } // namespace
+
+MeshData make_animal() {
+    MeshData m;
+    const glm::vec3 body(0.46f, 0.31f, 0.19f);   // deer brown
+    const glm::vec3 dark(0.30f, 0.20f, 0.13f);   // legs / underside
+    const glm::vec3 tan(0.55f, 0.46f, 0.33f);    // antlers
+    const glm::vec3 pale(0.80f, 0.74f, 0.62f);   // tail tuft
+
+    // Four legs.
+    add_box(m, {0.26f, 0.18f, 0.12f}, {0.045f, 0.18f, 0.045f}, dark);
+    add_box(m, {0.26f, 0.18f, -0.12f}, {0.045f, 0.18f, 0.045f}, dark);
+    add_box(m, {-0.26f, 0.18f, 0.12f}, {0.045f, 0.18f, 0.045f}, dark);
+    add_box(m, {-0.26f, 0.18f, -0.12f}, {0.045f, 0.18f, 0.045f}, dark);
+
+    add_box(m, {0.0f, 0.52f, 0.0f}, {0.34f, 0.15f, 0.17f}, body);    // torso
+    add_box(m, {0.34f, 0.66f, 0.0f}, {0.09f, 0.16f, 0.08f}, body);   // neck
+    add_box(m, {0.49f, 0.80f, 0.0f}, {0.13f, 0.10f, 0.09f}, body);   // head
+    add_box(m, {0.62f, 0.76f, 0.0f}, {0.06f, 0.055f, 0.055f}, dark); // snout
+    add_box(m, {0.44f, 0.93f, 0.08f}, {0.025f, 0.07f, 0.015f}, body);// ears
+    add_box(m, {0.44f, 0.93f, -0.08f}, {0.025f, 0.07f, 0.015f}, body);
+    add_box(m, {-0.36f, 0.56f, 0.0f}, {0.05f, 0.09f, 0.035f}, pale); // tail
+
+    // Simple antlers: a pair of uprights with a forward prong each.
+    add_box(m, {0.46f, 1.02f, 0.06f}, {0.02f, 0.11f, 0.02f}, tan);
+    add_box(m, {0.46f, 1.02f, -0.06f}, {0.02f, 0.11f, 0.02f}, tan);
+    add_box(m, {0.55f, 1.08f, 0.06f}, {0.07f, 0.02f, 0.02f}, tan);
+    add_box(m, {0.55f, 1.08f, -0.06f}, {0.07f, 0.02f, 0.02f}, tan);
+    return m;
+}
 
 MeshData make_tree() {
     // A layered low-poly conifer: a tapered trunk and four overlapping foliage

@@ -70,6 +70,10 @@ bool App::init(GLFWwindow* window, float aspect) {
     m_pinShader.load(asset("shaders/pin.vert"), asset("shaders/pin.frag"));
     glGenVertexArrays(1, &m_pinVao);
 
+    m_animalShader.load(asset("shaders/animal.vert"), asset("shaders/animal.frag"));
+    m_animalMesh = make_animal();
+    m_animalRenderer.upload(m_animalMesh);
+
     // Use the procedural layered conifer by default; FIREWILD_TREE_OBJ=1 loads a
     // real model from assets/models/tree.obj instead.
     if (std::getenv("FIREWILD_TREE_OBJ") && load_obj(asset("models/tree.obj"), m_mesh))
@@ -114,6 +118,7 @@ void App::buildWorld() {
     m_paused = (std::getenv("FIREWILD_AUTOPLAY") == nullptr);  // auto-run for demos/tests
     m_instancesDirty = true;
     for (auto& b : m_backends) b->notifyWorldChanged();  // GPU re-uploads static+state
+    spawnAnimals();  // scatter a fresh herd over the new land
 }
 
 void App::rebuildInstances() {
@@ -243,6 +248,123 @@ void App::drawPins(const glm::mat4& viewProj, const glm::vec3& camRight) {
     glDisable(GL_BLEND);
 }
 
+void App::spawnAnimals() {
+    m_animals.clear();
+    if (m_animalCount <= 0 || m_grid.count() == 0) return;
+    const float ox = (m_grid.W - 1) * 0.5f * m_spacing;
+    const float oz = (m_grid.H - 1) * 0.5f * m_spacing;
+    for (int i = 0; i < m_animalCount; ++i) {
+        Animal a;
+        // Pick a land cell (above the water line); a few tries, else fall back.
+        int gx = m_grid.W / 2, gz = m_grid.H / 2;
+        for (int t = 0; t < 16; ++t) {
+            int cx = std::clamp(static_cast<int>(rand01(i * 8 + t, 1, 0u, m_worldSeed) * m_grid.W),
+                                0, m_grid.W - 1);
+            int cz = std::clamp(static_cast<int>(rand01(i * 8 + t, 2, 0u, m_worldSeed) * m_grid.H),
+                                0, m_grid.H - 1);
+            if (m_grid.terrain[m_grid.idx(cx, cz)] >= m_grid.waterLevel) { gx = cx; gz = cz; break; }
+        }
+        a.pos = glm::vec3(gx * m_spacing - ox, 0.0f, gz * m_spacing - oz);
+        a.pos.y = terrainHeightAt(a.pos.x, a.pos.z);
+        a.heading = rand01(i, 3, 0u, m_worldSeed) * 6.2831853f;
+        a.phase = rand01(i, 4, 0u, m_worldSeed);
+        a.scale = 0.9f + 0.5f * rand01(i, 5, 0u, m_worldSeed);
+        float sh = 0.82f + 0.36f * rand01(i, 6, 0u, m_worldSeed);  // brown shade variety
+        a.tint = glm::vec3(sh, sh * 0.96f, sh * 0.9f);
+        a.speed = 2.5f;
+        m_animals.push_back(a);
+    }
+}
+
+void App::updateAnimals(float dt) {
+    if (m_animals.empty()) return;
+    const float ox = (m_grid.W - 1) * 0.5f * m_spacing;
+    const float oz = (m_grid.H - 1) * 0.5f * m_spacing;
+    const uint8_t* st = m_grid.curState();
+    auto rawTerrain = [&](float wx, float wz) {
+        int cx = std::clamp(static_cast<int>(std::lround((wx + ox) / m_spacing)), 0, m_grid.W - 1);
+        int cz = std::clamp(static_cast<int>(std::lround((wz + oz) / m_spacing)), 0, m_grid.H - 1);
+        return m_grid.terrain[m_grid.idx(cx, cz)];
+    };
+    for (Animal& a : m_animals) {
+        int cx = std::clamp(static_cast<int>(std::lround((a.pos.x + ox) / m_spacing)), 0, m_grid.W - 1);
+        int cz = std::clamp(static_cast<int>(std::lround((a.pos.z + oz) / m_spacing)), 0, m_grid.H - 1);
+
+        // Scan the neighbourhood for fire; flee its centroid if any is near.
+        const int R = 9;
+        float sx = 0.0f, sz = 0.0f;
+        int bn = 0;
+        for (int dz = -R; dz <= R; ++dz)
+            for (int dx = -R; dx <= R; ++dx) {
+                int gx = cx + dx, gz = cz + dz;
+                if (gx < 0 || gz < 0 || gx >= m_grid.W || gz >= m_grid.H) continue;
+                if (static_cast<Cell>(st[m_grid.idx(gx, gz)]) == Cell::Burning) {
+                    sx += gx; sz += gz; ++bn;
+                }
+            }
+
+        float desired = a.heading, targetSpeed = 2.4f, turn = 1.6f;
+        if (bn > 0) {
+            float bxw = (sx / bn) * m_spacing - ox;
+            float bzw = (sz / bn) * m_spacing - oz;
+            glm::vec2 away(a.pos.x - bxw, a.pos.z - bzw);
+            if (glm::length(away) > 1e-4f) away = glm::normalize(away);
+            desired = std::atan2(away.y, away.x);
+            targetSpeed = 10.0f;
+            turn = 3.5f;
+            a.fleeing = true;
+        } else {
+            a.heading += std::sin(m_time * 0.6f + a.phase * 6.2831853f) * 0.9f * dt;  // weave
+            desired = a.heading;
+            a.fleeing = false;
+        }
+
+        // Steer toward the desired heading by the shortest angle.
+        float d = desired - a.heading;
+        while (d > 3.14159265f) d -= 6.2831853f;
+        while (d < -3.14159265f) d += 6.2831853f;
+        a.heading += std::clamp(d, -turn * dt, turn * dt);
+        a.speed += (targetSpeed - a.speed) * std::min(1.0f, dt * 3.0f);
+
+        glm::vec3 fwd(std::cos(a.heading), 0.0f, std::sin(a.heading));
+        glm::vec3 cand = a.pos + fwd * (a.speed * dt);
+        cand.x = std::clamp(cand.x, -ox, ox);
+        cand.z = std::clamp(cand.z, -oz, oz);
+        if (rawTerrain(cand.x, cand.z) < m_grid.waterLevel)
+            a.heading += 2.3f;  // shoreline -> turn back from the water
+        else {
+            a.pos.x = cand.x;
+            a.pos.z = cand.z;
+        }
+        a.pos.y = terrainHeightAt(a.pos.x, a.pos.z);
+        a.phase += dt;
+    }
+}
+
+void App::drawAnimals(const glm::mat4& view, const glm::mat4& proj,
+                      const glm::vec3& sun, const glm::vec3& camPos,
+                      const glm::vec3& fog) {
+    if (!m_showAnimals || m_animals.empty() || !m_animalRenderer.valid()) return;
+    m_animalShader.use();
+    m_animalShader.setMat4("uView", view);
+    m_animalShader.setMat4("uProj", proj);
+    m_animalShader.setVec3("uLightDir", sun);
+    m_animalShader.setVec3("uCamPos", camPos);
+    m_animalShader.setVec3("uFogColor", fog);
+    for (const Animal& a : m_animals) {
+        // Bob up and down a little while moving to fake a gait.
+        float bob = std::sin(m_time * 8.0f + a.phase * 6.2831853f) * 0.05f *
+                    std::min(a.speed / 6.0f, 1.0f);
+        glm::mat4 M(1.0f);
+        M = glm::translate(M, a.pos + glm::vec3(0.0f, bob, 0.0f));
+        M = glm::rotate(M, -a.heading, glm::vec3(0, 1, 0));
+        M = glm::scale(M, glm::vec3(a.scale));
+        m_animalShader.setMat4("uModel", M);
+        m_animalShader.setVec3("uTint", a.tint);
+        m_animalRenderer.draw();
+    }
+}
+
 void App::stepOnce() {
     auto* b = m_backends[m_backend].get();
     double t0 = now_ms();
@@ -343,7 +465,19 @@ bool App::runEnvShot(int fbW, int fbH) {
         m_walkPos = glm::vec3(4.0f, 0.0f, -34.0f);
         m_walkPos.y = terrainHeightAt(m_walkPos.x, m_walkPos.z);
         m_walkYaw = 1.5f;
-        m_walkPitch = 0.03f;
+        m_walkPitch = -0.06f;
+        // Stage a few deer in view ahead of the camera for the screenshot.
+        m_animals.clear();
+        for (int k = 0; k < 4; ++k) {
+            Animal a;
+            a.pos = glm::vec3(-1.5f + k * 2.3f, 0.0f, -29.0f - (k % 2) * 1.5f);
+            a.pos.y = terrainHeightAt(a.pos.x, a.pos.z);
+            a.heading = 0.25f;  // near-broadside so the profile reads
+            a.scale = 1.05f;
+            a.phase = k * 0.4f;
+            a.tint = glm::vec3(1.0f, 0.97f, 0.92f);
+            m_animals.push_back(a);
+        }
         m_pins.push_back(glm::vec3(0.0f, terrainHeightAt(0.0f, 0.0f), 0.0f));
         m_pins.push_back(glm::vec3(m_walkPos.x, terrainHeightAt(m_walkPos.x, m_walkPos.z + 9.0f),
                                    m_walkPos.z + 9.0f));
@@ -543,6 +677,7 @@ void App::update(float dt) {
             }
         }
     }
+    if (m_showAnimals) updateAnimals(dt);
     if (m_instancesDirty) rebuildInstances();
 }
 
@@ -615,6 +750,9 @@ void App::render(float aspect) {
     m_shader.setVec3("uFogColor", fog);
     m_shader.setFloat("uTime", m_time);
     m_renderer.draw();
+
+    // 2b) Wildlife (opaque), drawn before translucent water.
+    drawAnimals(view, proj, sun, camPos, fog);
 
     // 3) Water (translucent) last, without writing depth so submerged ground
     //    stays visible through it.
@@ -808,6 +946,16 @@ void App::ui() {
         ImGui::SameLine();
         if (ImGui::SmallButton("clear")) m_pins.clear();
     }
+
+    ImGui::SeparatorText("Wildlife");
+    ImGui::Checkbox("show animals", &m_showAnimals);
+    if (ImGui::SliderInt("herd size", &m_animalCount, 0, 200)) spawnAnimals();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("respawn")) spawnAnimals();
+    int fleeing = 0;
+    for (const Animal& a : m_animals) if (a.fleeing) ++fleeing;
+    if (fleeing > 0)
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%d fleeing the fire!", fleeing);
 
     ImGui::SeparatorText("World");
     ImGui::TextDisabled("Q/E relief (orbit)");

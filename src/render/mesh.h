@@ -25,6 +25,11 @@ struct MeshData {
 // can replace it at any time.
 MeshData make_tree();
 
+// Procedural low-poly deer/stag built from boxes, facing +X, feet at y=0 and
+// about 1 unit tall. Drawn per-animal with a model matrix (see the wildlife
+// system in App); foliage=0 everywhere so it is never fire-tinted.
+MeshData make_animal();
+
 // Load an .obj into a MeshData. Leaves are tinted by fire state, so by default
 // every vertex is marked foliage=1 (the whole model recolours). Returns false
 // (and leaves `out` untouched) if the file can't be read.

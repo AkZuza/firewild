@@ -53,6 +53,11 @@ private:
     void toggleWalk();        // switch between orbit and on-foot exploration
     void dropPin();           // drop a marker at the current ground position
     void drawPins(const glm::mat4& viewProj, const glm::vec3& camRight);
+    void spawnAnimals();      // scatter the herd across the land
+    void updateAnimals(float dt);  // wander + flee the fire + follow the ground
+    void drawAnimals(const glm::mat4& view, const glm::mat4& proj,
+                     const glm::vec3& sun, const glm::vec3& camPos,
+                     const glm::vec3& fog);
     void stepOnce();          // one timed simulation tick
     void runBenchmark();      // fair, non-destructive timing of the current backend
     void runSweep();          // all backends x grid sizes -> CSV + speedup table
@@ -92,6 +97,23 @@ private:
     std::vector<glm::vec3> m_pins;
     Shader m_pinShader;
     unsigned int m_pinVao = 0;
+
+    // Wildlife: a herd of deer that wander the terrain and flee the fire.
+    struct Animal {
+        glm::vec3 pos{0.0f};
+        float heading = 0.0f;   // yaw (radians)
+        float speed = 0.0f;
+        float phase = 0.0f;     // gait/wander phase, unique per animal
+        float scale = 1.0f;
+        glm::vec3 tint{1.0f};   // per-animal colour multiplier
+        bool fleeing = false;
+    };
+    std::vector<Animal> m_animals;
+    MeshData m_animalMesh;
+    MeshRenderer m_animalRenderer;
+    Shader m_animalShader;
+    bool m_showAnimals = true;
+    int m_animalCount = 40;
 
     // World / generation controls.
     int m_pendingW = 256;

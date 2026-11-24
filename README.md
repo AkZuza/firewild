@@ -12,6 +12,11 @@ black (charred)**.
 
 ![in action](docs/firewild.png)
 
+Walk the land in first person, drop map beacons, and watch the deer flee the
+fire:
+
+![on foot](docs/firewild_walk.png)
+
 ## Why it's a fair benchmark
 
 - **One shared kernel.** Every backend calls the same `step_cell()` (in
@@ -63,6 +68,8 @@ auto-registers at startup only if a CUDA device is present.
 - **Drop a pin:** press **P** to plant a glowing map beacon at your location (or,
   in orbit, at the point you're looking at). Pins are listed in the panel with a
   *clear* button.
+- **Wildlife:** a herd of deer wanders the terrain and **flees the fire** when it
+  gets close; toggle them and set the herd size in the panel.
 - Panel: pick the compute **Backend**, **Play/Pause/Step**, **Benchmark backend**
   (fair, non-destructive timing of the current backend), **Sweep all backends →
   CSV**, ignite, tune wind / slope / base probability / burn time / grid size,
@@ -113,6 +120,7 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
 - [x] Cinematic renderer: gradient sky, animated fire + flicker, rippled water,
       distance haze, HDR bloom
 - [x] On-foot first-person exploration (F) + droppable map pins (P)
+- [x] Wildlife: a deer herd that wanders and flees the fire
 - [ ] Click-to-ignite
 
 ### Measured speedup vs. grid size (16 CPU threads, integrated Iris Xe GPU)
