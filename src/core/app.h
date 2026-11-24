@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "render/bloom.h"
 #include "render/camera.h"
 #include "render/gl_shader.h"
 #include "render/instance_renderer.h"
@@ -34,6 +35,11 @@ public:
     // the caller can exit. A reproducible pass/fail for scripts and CI.
     bool runEnvVerify();
 
+    // If FIREWILD_SHOT is set (a path, default shot.ppm), develop the fire a few
+    // steps, render one frame, write it as a PPM, and return true so the caller
+    // can exit. Used to capture the hero screenshot deterministically.
+    bool runEnvShot(int fbW, int fbH);
+
     void handleInput(float dt, bool uiWantsMouse, double scroll);
     void update(float dt);
     void render(float aspect);
@@ -43,6 +49,10 @@ private:
     void buildWorld();        // (re)generate terrain + trees, reset fire
     void rebuildInstances();  // grid state -> per-instance buffer
     void applyRelief();       // rescale terrain height by m_reliefScale (Q/E)
+    float terrainHeightAt(float wx, float wz) const;  // ground height in world XZ
+    void toggleWalk();        // switch between orbit and on-foot exploration
+    void dropPin();           // drop a marker at the current ground position
+    void drawPins(const glm::mat4& viewProj, const glm::vec3& camRight);
     void stepOnce();          // one timed simulation tick
     void runBenchmark();      // fair, non-destructive timing of the current backend
     void runSweep();          // all backends x grid sizes -> CSV + speedup table
@@ -58,12 +68,30 @@ private:
     InstanceRenderer m_renderer;
     Shader m_shader;       // instanced trees
     Shader m_meshShader;   // terrain + water
+    Shader m_skyShader;    // fullscreen gradient sky + sun glow
+    unsigned int m_skyVao = 0;  // empty VAO for the attributeless sky triangle
+    Bloom m_bloom;         // HDR bloom post-process
+    bool m_bloomOn = true;
     MeshRenderer m_terrain;
     MeshRenderer m_water;
     OrbitCamera m_cam;
     MeshData m_mesh;  // tree geometry (procedural or loaded), reused on regen
     std::vector<InstanceData> m_instances;
     bool m_showWater = true;
+
+    // On-foot exploration: a first-person walk mode over the terrain, plus
+    // map-style pins the user drops with P.
+    enum class CamMode { Orbit, Walk };
+    CamMode m_camMode = CamMode::Orbit;
+    glm::vec3 m_walkPos{0.0f};   // feet position on the ground
+    float m_walkYaw = 0.0f;      // look yaw (radians)
+    float m_walkPitch = 0.0f;    // look pitch (radians)
+    float m_walkEyeH = 1.8f;     // eye height above the ground
+    bool m_prevPKey = false;     // edge-detect the P key
+    bool m_prevFKey = false;     // edge-detect the F (mode toggle) key
+    std::vector<glm::vec3> m_pins;
+    Shader m_pinShader;
+    unsigned int m_pinVao = 0;
 
     // World / generation controls.
     int m_pendingW = 256;
@@ -91,6 +119,7 @@ private:
     double m_lastStepMs = 0.0;
     double m_avgStepMs = 0.0;   // exponential moving average
     bool m_vsync = true;
+    float m_time = 0.0f;        // seconds, drives fire flicker / water ripples
 
     // Benchmarking (fair: primed, warmed up, multi-trial; see sim/benchmark.h).
     BenchConfig m_bench;

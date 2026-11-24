@@ -58,10 +58,17 @@ bool App::init(GLFWwindow* window, float aspect) {
 #endif
 
     if (!m_shader.load(asset("shaders/tree.vert"), asset("shaders/tree.frag")) ||
-        !m_meshShader.load(asset("shaders/mesh.vert"), asset("shaders/mesh.frag"))) {
+        !m_meshShader.load(asset("shaders/mesh.vert"), asset("shaders/mesh.frag")) ||
+        !m_skyShader.load(asset("shaders/sky.vert"), asset("shaders/sky.frag"))) {
         std::fprintf(stderr, "[app] shader load failed\n");
         return false;
     }
+    glGenVertexArrays(1, &m_skyVao);  // empty VAO for the attributeless sky pass
+    if (!m_bloom.init(std::string(FIREWILD_ASSET_DIR)))
+        m_bloomOn = false;  // fall back to direct rendering if bloom won't load
+
+    m_pinShader.load(asset("shaders/pin.vert"), asset("shaders/pin.frag"));
+    glGenVertexArrays(1, &m_pinVao);
 
     // Prefer a real model dropped at assets/models/tree.obj, else procedural.
     if (load_obj(asset("models/tree.obj"), m_mesh))
@@ -99,7 +106,7 @@ void App::buildWorld() {
     m_water.upload(make_water(m_grid, m_spacing));
     // Centre the camera over the field and frame it.
     m_cam.target = glm::vec3(0, 1.0f, 0);
-    m_cam.distance = std::max(m_pendingW, m_pendingH) * m_spacing * 0.8f;
+    m_cam.distance = std::max(m_pendingW, m_pendingH) * m_spacing * 0.6f;
     // Light the first fire at the centre so there's always something to watch.
     ignite(m_grid, m_pendingW / 2, m_pendingH / 2, m_params);
     m_stepAccum = 0.0;
@@ -165,6 +172,68 @@ void App::applyRelief() {
     m_water.upload(make_water(m_grid, m_spacing));
     for (auto& b : m_backends) b->notifyStaticChanged();
     m_instancesDirty = true;  // tree base heights follow the new terrain
+}
+
+float App::terrainHeightAt(float wx, float wz) const {
+    // Inverse of the instance placement in rebuildInstances(): world XZ -> cell.
+    const float ox = (m_grid.W - 1) * 0.5f * m_spacing;
+    const float oz = (m_grid.H - 1) * 0.5f * m_spacing;
+    int gx = static_cast<int>(std::lround((wx + ox) / m_spacing));
+    int gz = static_cast<int>(std::lround((wz + oz) / m_spacing));
+    gx = std::clamp(gx, 0, m_grid.W - 1);
+    gz = std::clamp(gz, 0, m_grid.H - 1);
+    float h = m_grid.terrain[m_grid.idx(gx, gz)];
+    return std::max(h, m_grid.waterLevel);  // stand on the water surface, don't sink
+}
+
+void App::toggleWalk() {
+    if (m_camMode == CamMode::Orbit) {
+        // Drop in at the point the orbit camera was looking at, facing the fire.
+        m_walkPos = glm::vec3(m_cam.target.x,
+                              terrainHeightAt(m_cam.target.x, m_cam.target.z),
+                              m_cam.target.z);
+        m_walkYaw = m_cam.yaw;
+        m_walkPitch = -0.1f;
+        m_camMode = CamMode::Walk;
+    } else {
+        m_camMode = CamMode::Orbit;
+    }
+}
+
+void App::dropPin() {
+    glm::vec3 p;
+    if (m_camMode == CamMode::Walk) {
+        p = glm::vec3(m_walkPos.x, terrainHeightAt(m_walkPos.x, m_walkPos.z), m_walkPos.z);
+    } else {
+        p = glm::vec3(m_cam.target.x, terrainHeightAt(m_cam.target.x, m_cam.target.z),
+                      m_cam.target.z);
+    }
+    m_pins.push_back(p);
+    std::printf("[pin] dropped at (%.1f, %.1f, %.1f)  [%zu total]\n",
+                p.x, p.y, p.z, m_pins.size());
+}
+
+void App::drawPins(const glm::mat4& viewProj, const glm::vec3& camRight) {
+    if (m_pins.empty() || m_pinShader.id() == 0) return;
+    m_pinShader.use();
+    m_pinShader.setMat4("uViewProj", viewProj);
+    m_pinShader.setVec3("uRight", camRight);
+    m_pinShader.setFloat("uWidth", 0.9f);
+    m_pinShader.setFloat("uHeight", 7.0f);
+    m_pinShader.setFloat("uTime", m_time);
+    m_pinShader.setVec3("uColor", glm::vec3(0.25f, 0.8f, 1.0f));  // cyan beacon
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);  // additive -> glows, feeds the bloom pass
+    glDepthMask(GL_FALSE);              // read depth (occlude behind hills), no write
+    glBindVertexArray(m_pinVao);
+    for (const glm::vec3& p : m_pins) {
+        m_pinShader.setVec3("uPinPos", p);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 void App::stepOnce() {
@@ -242,6 +311,64 @@ bool App::runEnvVerify() {
     return true;
 }
 
+bool App::runEnvShot(int fbW, int fbH) {
+    const char* env = std::getenv("FIREWILD_SHOT");
+    if (!env) return false;
+    std::string path = *env ? env : "shot.ppm";
+    if (fbW <= 0 || fbH <= 0) { fbW = 1600; fbH = 900; }
+
+    int steps = 90;
+    if (const char* s = std::getenv("FIREWILD_SHOT_STEPS")) {
+        int v = std::atoi(s);
+        if (v >= 0) steps = v;
+    }
+
+    // Develop the fire so the frame is dramatic, then pick a lively flicker phase.
+    for (int i = 0; i < steps; ++i) stepOnce();
+    m_time = 1.7f;
+    if (m_instancesDirty) rebuildInstances();
+
+    const char* view = std::getenv("FIREWILD_SHOT_VIEW");
+    if (view && std::string(view) == "walk") {
+        // Stand on the land a little back from the fire and look toward it, with
+        // a couple of pins dropped (one on the blaze, one just ahead).
+        m_camMode = CamMode::Walk;
+        m_walkPos = glm::vec3(4.0f, 0.0f, -34.0f);
+        m_walkPos.y = terrainHeightAt(m_walkPos.x, m_walkPos.z);
+        m_walkYaw = 1.5f;
+        m_walkPitch = 0.03f;
+        m_pins.push_back(glm::vec3(0.0f, terrainHeightAt(0.0f, 0.0f), 0.0f));
+        m_pins.push_back(glm::vec3(m_walkPos.x, terrainHeightAt(m_walkPos.x, m_walkPos.z + 9.0f),
+                                   m_walkPos.z + 9.0f));
+    } else {
+        // A low, cinematic orbit angle looking across the burning front.
+        m_cam.yaw = 0.85f;
+        m_cam.pitch = 0.34f;
+        m_cam.distance = std::max(m_grid.W, m_grid.H) * m_spacing * 0.55f;
+        m_cam.target = glm::vec3(0.0f, 2.0f, 0.0f);
+    }
+
+    glViewport(0, 0, fbW, fbH);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    render(static_cast<float>(fbW) / static_cast<float>(fbH));
+    glFinish();
+
+    std::vector<unsigned char> px(static_cast<size_t>(fbW) * fbH * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) { std::fprintf(stderr, "[shot] cannot open %s\n", path.c_str()); return true; }
+    std::fprintf(f, "P6\n%d %d\n255\n", fbW, fbH);
+    for (int y = fbH - 1; y >= 0; --y)  // GL origin is bottom-left; flip to top-down
+        std::fwrite(&px[static_cast<size_t>(y) * fbW * 3], 1,
+                    static_cast<size_t>(fbW) * 3, f);
+    std::fclose(f);
+    std::printf("[shot] wrote %s (%dx%d)\n", path.c_str(), fbW, fbH);
+    return true;
+}
+
 bool App::runEnvSweep() {
     const char* env = std::getenv("FIREWILD_SWEEP");
     if (!env) return false;
@@ -310,33 +437,58 @@ void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
     m_params.windX = std::cos(a) * m_windSpeed;
     m_params.windZ = std::sin(a) * m_windSpeed;
 
-    // Keyboard: WASD pans the camera over the terrain, Q/E raise/lower relief.
-    // Skipped while ImGui is typing in a field so shortcuts don't fight input.
+    // Keyboard. Skipped while ImGui is typing in a field so shortcuts don't fight
+    // input. F toggles orbit <-> on-foot; P drops a pin (both edge-triggered).
     if (!ImGui::GetIO().WantCaptureKeyboard) {
         auto down = [&](int key) { return glfwGetKey(m_window, key) == GLFW_PRESS; };
 
-        // Pan in the ground plane, relative to where the camera looks, scaled by
-        // zoom distance so it feels the same close up or far out.
-        glm::vec3 fwd = m_cam.target - m_cam.eye();
-        fwd.y = 0.0f;
-        if (glm::length(fwd) > 1e-5f) {
-            fwd = glm::normalize(fwd);
+        bool f = down(GLFW_KEY_F);
+        if (f && !m_prevFKey) toggleWalk();
+        m_prevFKey = f;
+        bool p = down(GLFW_KEY_P);
+        if (p && !m_prevPKey) dropPin();
+        m_prevPKey = p;
+
+        if (m_camMode == CamMode::Walk) {
+            // First-person: WASD walks over the ground relative to the look yaw,
+            // Shift runs. Height follows the terrain each step.
+            glm::vec3 fwd = glm::normalize(glm::vec3(std::cos(m_walkYaw), 0.0f, std::sin(m_walkYaw)));
             glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0, 1, 0)));
-            float pan = m_cam.distance * 0.8f * dt;
+            float speed = (down(GLFW_KEY_LEFT_SHIFT) ? 26.0f : 11.0f) * dt;
             glm::vec3 move(0.0f);
             if (down(GLFW_KEY_W)) move += fwd;
             if (down(GLFW_KEY_S)) move -= fwd;
             if (down(GLFW_KEY_D)) move += right;
             if (down(GLFW_KEY_A)) move -= right;
-            if (move != glm::vec3(0.0f)) m_cam.target += move * pan;
-        }
-
-        // Q/E change terrain relief (continuous while held).
-        bool q = down(GLFW_KEY_Q), e = down(GLFW_KEY_E);
-        if (q != e) {
-            m_reliefScale = std::clamp(m_reliefScale + (q ? 1.0f : -1.0f) * 1.5f * dt,
-                                       0.1f, 5.0f);
-            applyRelief();
+            if (move != glm::vec3(0.0f)) {
+                m_walkPos += glm::normalize(move) * speed;
+                const float ox = (m_grid.W - 1) * 0.5f * m_spacing;
+                const float oz = (m_grid.H - 1) * 0.5f * m_spacing;
+                m_walkPos.x = std::clamp(m_walkPos.x, -ox, ox);
+                m_walkPos.z = std::clamp(m_walkPos.z, -oz, oz);
+            }
+            m_walkPos.y = terrainHeightAt(m_walkPos.x, m_walkPos.z);
+        } else {
+            // Orbit: WASD pans the target, Q/E raise/lower relief.
+            glm::vec3 fwd = m_cam.target - m_cam.eye();
+            fwd.y = 0.0f;
+            if (glm::length(fwd) > 1e-5f) {
+                fwd = glm::normalize(fwd);
+                glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0, 1, 0)));
+                float pan = m_cam.distance * 0.8f * dt;
+                glm::vec3 move(0.0f);
+                if (down(GLFW_KEY_W)) move += fwd;
+                if (down(GLFW_KEY_S)) move -= fwd;
+                if (down(GLFW_KEY_D)) move += right;
+                if (down(GLFW_KEY_A)) move -= right;
+                if (move != glm::vec3(0.0f)) m_cam.target += move * pan;
+            }
+            bool q = down(GLFW_KEY_Q), e = down(GLFW_KEY_E);
+            if (q != e) {
+                m_reliefScale = std::clamp(m_reliefScale + (q ? 1.0f : -1.0f) * 1.5f * dt,
+                                           0.1f, 5.0f);
+                applyRelief();
+            }
         }
     }
 
@@ -344,18 +496,25 @@ void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
         m_dragging = false;
         return;
     }
-    if (scroll != 0.0) m_cam.zoom(std::pow(0.9f, static_cast<float>(scroll)));
+    if (scroll != 0.0 && m_camMode == CamMode::Orbit)
+        m_cam.zoom(std::pow(0.9f, static_cast<float>(scroll)));
 
-    bool down = glfwGetMouseButton(m_window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    bool mdown = glfwGetMouseButton(m_window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
     double mx, my;
     glfwGetCursorPos(m_window, &mx, &my);
-    if (down && !m_dragging) {
+    if (mdown && !m_dragging) {
         m_dragging = true;
         m_lastX = mx;
         m_lastY = my;
-    } else if (down && m_dragging) {
-        m_cam.orbit(static_cast<float>(mx - m_lastX) * 0.005f,
-                    static_cast<float>(my - m_lastY) * 0.005f);
+    } else if (mdown && m_dragging) {
+        float dx = static_cast<float>(mx - m_lastX) * 0.005f;
+        float dy = static_cast<float>(my - m_lastY) * 0.005f;
+        if (m_camMode == CamMode::Walk) {
+            m_walkYaw += dx;  // drag to look around
+            m_walkPitch = std::clamp(m_walkPitch - dy, -1.4f, 1.4f);
+        } else {
+            m_cam.orbit(dx, dy);
+        }
         m_lastX = mx;
         m_lastY = my;
     } else {
@@ -364,6 +523,7 @@ void App::handleInput(float dt, bool uiWantsMouse, double scroll) {
 }
 
 void App::update(float dt) {
+    m_time += dt;  // free-running clock for fire flicker and water animation
     if (!m_paused) {
         if (m_unlimited) {
             stepOnce();  // one step per frame, uncapped by a tick rate
@@ -380,23 +540,73 @@ void App::update(float dt) {
 }
 
 void App::render(float aspect) {
-    const glm::mat4 view = m_cam.view();
+    // Use the real framebuffer size so the HDR bloom targets match it and the
+    // aspect is correct even when the window was resized.
+    int fbW = 0, fbH = 0;
+    glfwGetFramebufferSize(m_window, &fbW, &fbH);
+    if (fbW <= 0 || fbH <= 0) { fbW = 1600; fbH = 900; }
+    aspect = static_cast<float>(fbW) / static_cast<float>(fbH);
+
+    const bool useBloom = m_bloomOn && m_bloom.ok();
+    if (useBloom) {
+        m_bloom.resize(fbW, fbH);
+        m_bloom.beginScene();  // draw the scene into the HDR target
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, fbW, fbH);
+    }
+
     const glm::mat4 proj = m_cam.proj(aspect);
-    const glm::vec3 light = glm::normalize(glm::vec3(0.4f, 1.0f, 0.3f));
+    glm::mat4 view;
+    glm::vec3 camPos;
+    if (m_camMode == CamMode::Walk) {
+        camPos = m_walkPos + glm::vec3(0.0f, m_walkEyeH, 0.0f);
+        float cp = std::cos(m_walkPitch);
+        glm::vec3 dir(cp * std::cos(m_walkYaw), std::sin(m_walkPitch), cp * std::sin(m_walkYaw));
+        view = glm::lookAt(camPos, camPos + dir, glm::vec3(0, 1, 0));
+    } else {
+        view = m_cam.view();
+        camPos = m_cam.eye();
+    }
+    const glm::vec3 sun = glm::normalize(glm::vec3(0.5f, 0.72f, 0.35f));
+    const glm::vec3 fog = glm::vec3(0.72f, 0.76f, 0.80f);
+    const float fireGlow = 0.3f;  // warm wildfire haze on the horizon
+
+    // 0) Sky dome: a fullscreen gradient + sun glow behind the scene. Depth test
+    //    off so it always loses to real geometry drawn afterwards.
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    m_skyShader.use();
+    m_skyShader.setMat4("uInvViewProj", glm::inverse(proj * view));
+    m_skyShader.setVec3("uCamPos", camPos);
+    m_skyShader.setVec3("uSunDir", sun);
+    m_skyShader.setFloat("uFireGlow", fireGlow);
+    glBindVertexArray(m_skyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
 
     // 1) Ground (opaque).
     m_meshShader.use();
     m_meshShader.setMat4("uView", view);
     m_meshShader.setMat4("uProj", proj);
-    m_meshShader.setVec3("uLightDir", light);
+    m_meshShader.setVec3("uLightDir", sun);
+    m_meshShader.setVec3("uCamPos", camPos);
+    m_meshShader.setVec3("uFogColor", fog);
+    m_meshShader.setFloat("uTime", m_time);
     m_meshShader.setFloat("uAlpha", 1.0f);
+    m_meshShader.setInt("uIsWater", 0);
     m_terrain.draw();
 
     // 2) Trees (opaque, instanced).
     m_shader.use();
     m_shader.setMat4("uView", view);
     m_shader.setMat4("uProj", proj);
-    m_shader.setVec3("uLightDir", light);
+    m_shader.setVec3("uLightDir", sun);
+    m_shader.setVec3("uCamPos", camPos);
+    m_shader.setVec3("uFogColor", fog);
+    m_shader.setFloat("uTime", m_time);
     m_renderer.draw();
 
     // 3) Water (translucent) last, without writing depth so submerged ground
@@ -404,6 +614,7 @@ void App::render(float aspect) {
     if (m_showWater) {
         m_meshShader.use();
         m_meshShader.setFloat("uAlpha", 0.6f);
+        m_meshShader.setInt("uIsWater", 1);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
@@ -411,6 +622,13 @@ void App::render(float aspect) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+
+    // 4) Dropped map pins (glowing beacons), billboarded toward the camera.
+    drawPins(proj * view,
+             glm::normalize(glm::vec3(view[0][0], view[1][0], view[2][0])));
+
+    // Resolve the HDR scene through the bloom chain into the default framebuffer.
+    if (useBloom) m_bloom.composite();
 }
 
 void App::ui() {
@@ -569,10 +787,30 @@ void App::ui() {
     ImGui::SliderFloat("burn time", &m_params.burnTime, 1.0f, 30.0f, "%.0f");
     ImGui::Checkbox("8-neighbourhood", &m_params.moore);
 
+    ImGui::SeparatorText("Explore");
+    bool walking = (m_camMode == CamMode::Walk);
+    if (ImGui::Button(walking ? "Back to orbit (F)" : "Walk the land (F)")) toggleWalk();
+    ImGui::SameLine();
+    if (ImGui::Button("Drop pin (P)")) dropPin();
+    if (walking)
+        ImGui::TextDisabled("WASD walk  .  Shift run  .  drag to look  .  P pin");
+    else
+        ImGui::TextDisabled("orbit: drag/scroll  .  WASD pan  .  P pins the centre");
+    if (!m_pins.empty()) {
+        ImGui::Text("%zu pin%s dropped", m_pins.size(), m_pins.size() == 1 ? "" : "s");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("clear")) m_pins.clear();
+    }
+
     ImGui::SeparatorText("World");
-    ImGui::TextDisabled("WASD pan  .  Q/E relief  .  drag/scroll orbit");
+    ImGui::TextDisabled("Q/E relief (orbit)");
     if (ImGui::SliderFloat("relief", &m_reliefScale, 0.1f, 5.0f, "%.2fx")) applyRelief();
     ImGui::Checkbox("show water", &m_showWater);
+    if (m_bloom.ok()) {
+        ImGui::SameLine();
+        ImGui::Checkbox("bloom", &m_bloomOn);
+        if (m_bloomOn) ImGui::SliderFloat("glow", &m_bloom.intensity(), 0.0f, 2.5f, "%.2f");
+    }
     ImGui::SliderInt("width", &m_pendingW, 32, 1024);
     ImGui::SliderInt("height", &m_pendingH, 32, 1024);
     if (ImGui::Button("Regenerate")) {

@@ -57,10 +57,16 @@ auto-registers at startup only if a CUDA device is present.
 
 ## Controls
 
-- **Left-drag** orbit · **scroll** zoom.
+- **Orbit view:** left-drag orbit · scroll zoom · WASD pan · Q/E relief.
+- **Walk the land:** press **F** (or the *Walk the land* button) to drop onto the
+  terrain in first person — WASD to walk, Shift to run, drag to look around.
+- **Drop a pin:** press **P** to plant a glowing map beacon at your location (or,
+  in orbit, at the point you're looking at). Pins are listed in the panel with a
+  *clear* button.
 - Panel: pick the compute **Backend**, **Play/Pause/Step**, **Benchmark backend**
   (fair, non-destructive timing of the current backend), **Sweep all backends →
-  CSV**, ignite, and tune wind / slope / base probability / burn time / grid size.
+  CSV**, ignite, tune wind / slope / base probability / burn time / grid size,
+  and toggle **bloom**.
 - `FIREWILD_AUTOPLAY=1 ./build/firewild` starts the fire running immediately
   (used for demos and screenshots).
 - `FIREWILD_SWEEP=256,512,1024 ./build/firewild` runs the benchmark sweep
@@ -71,6 +77,10 @@ auto-registers at startup only if a CUDA device is present.
   check headless and prints a pass/fail table (diff cells + fuel delta per
   backend vs. the serial reference), then exits — a scriptable/CI determinism
   gate. Also available live via the **Verify all backends** button.
+- `FIREWILD_SHOT=out.ppm ./build/firewild` develops the fire, renders one frame,
+  writes it as a PPM, and exits (used to make the screenshot above).
+  `FIREWILD_SHOT_VIEW=walk` captures a first-person view instead;
+  `FIREWILD_SHOT_STEPS=N` sets how far to develop the fire first.
 
 ## Layout
 
@@ -99,6 +109,9 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
 - [x] Grid-size sweep → CSV for scaling plots (`FIREWILD_SWEEP`, UI button)
 - [x] Cross-backend determinism check (checksum + per-cell diff, UI + headless)
 - [x] Load-balancing study: selectable OpenMP schedule + per-worker imbalance
+- [x] Cinematic renderer: gradient sky, animated fire + flicker, rippled water,
+      distance haze, HDR bloom
+- [x] On-foot first-person exploration (F) + droppable map pins (P)
 - [ ] Click-to-ignite
 
 ### Measured speedup vs. grid size (16 CPU threads, integrated Iris Xe GPU)

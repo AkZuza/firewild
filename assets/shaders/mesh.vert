@@ -8,11 +8,13 @@ layout(location = 3) in float aFoliage;  // unused here
 uniform mat4 uView;
 uniform mat4 uProj;
 
+out vec3 vWorld;
 out vec3 vNormal;
 out vec3 vColor;
 
 void main() {
     gl_Position = uProj * uView * vec4(aPos, 1.0);
+    vWorld = aPos;
     vNormal = aNormal;
     vColor = aColor;
 }

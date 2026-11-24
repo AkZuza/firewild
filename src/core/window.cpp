@@ -105,6 +105,10 @@ double Window::consumeScroll() {
     return s;
 }
 
+void Window::poll() {
+    glfwPollEvents();
+}
+
 void Window::beginFrame() {
     glfwPollEvents();
     int w = 0, h = 0;

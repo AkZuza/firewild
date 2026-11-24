@@ -19,6 +19,7 @@ public:
 
     void beginFrame();  // poll events, start ImGui frame, clear
     void endFrame();    // render ImGui, swap buffers
+    void poll();        // just pump the event queue (no ImGui frame)
 
     void setVSync(bool on);
     void framebufferSize(int& w, int& h) const;
