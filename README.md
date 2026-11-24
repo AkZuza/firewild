@@ -48,6 +48,13 @@ cmake --build build -j
 CUDA backend (optional, once the toolkit is installed):
 `cmake -S . -B build -DFIREWILD_ENABLE_CUDA=ON`
 
+It is a CUDA + OpenGL-interop twin of the compute-shader backend (same on-device
+ping-pong, same zero-copy instance build into the GL VBO) in
+`src/sim/cuda_sim.{h,cu}`. It has been written against the CUDA runtime API but
+not yet compiled on a toolkit here, so the first build may need small fixes —
+most likely the glad ↔ `cuda_gl_interop.h` GL-header include order. The backend
+auto-registers at startup only if a CUDA device is present.
+
 ## Controls
 
 - **Left-drag** orbit · **scroll** zoom.
@@ -84,8 +91,10 @@ external/     vendored glad (GL 4.6 core) and tinyobjloader
 - [x] `std::thread` tiled backend (persistent worker pool)
 - [x] Ground/terrain heightmesh + translucent water with shorelines
 - [x] GPU compute-shader backend (ping-pong SSBOs, GPU-resident state)
-- [ ] CUDA backend with OpenGL interop (zero-copy into the instance buffer)
-- [ ] Write the instance buffer straight from the GPU (drop the readback)
+- [~] CUDA backend with OpenGL interop (zero-copy into the instance buffer) —
+      scaffolded (`src/sim/cuda_sim.{h,cu}`, `-DFIREWILD_ENABLE_CUDA=ON`); builds
+      only with a CUDA toolkit installed, not yet compiled/run on this checkout
+- [x] Write the instance buffer straight from the GPU (drop the readback)
 - [x] Fair benchmark harness (primed workload, warmup, median ± stddev)
 - [x] Grid-size sweep → CSV for scaling plots (`FIREWILD_SWEEP`, UI button)
 - [x] Cross-backend determinism check (checksum + per-cell diff, UI + headless)

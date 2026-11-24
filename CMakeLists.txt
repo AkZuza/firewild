@@ -48,6 +48,17 @@ target_link_libraries(imgui PUBLIC glfw)
 # firewild executable
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE FIREWILD_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+
+# The CUDA backend (src/sim/cuda_sim.cu) is compiled in only when enabled, so a
+# toolkit-less build is unaffected.
+if(FIREWILD_ENABLE_CUDA)
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    file(GLOB_RECURSE FIREWILD_CUDA_SOURCES CONFIGURE_DEPENDS src/*.cu)
+    list(APPEND FIREWILD_SOURCES ${FIREWILD_CUDA_SOURCES})
+endif()
+
 add_executable(firewild ${FIREWILD_SOURCES})
 
 target_include_directories(firewild PRIVATE
@@ -67,8 +78,12 @@ target_compile_definitions(firewild PRIVATE
     FIREWILD_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 
 if(FIREWILD_ENABLE_CUDA)
-    enable_language(CUDA)
     target_compile_definitions(firewild PRIVATE FIREWILD_HAS_CUDA=1)
+    # "native" (CMake >= 3.24) targets the GPU in this machine; override with
+    # -DCMAKE_CUDA_ARCHITECTURES=86 etc. for a fixed target.
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set_target_properties(firewild PROPERTIES CUDA_ARCHITECTURES native)
+    endif()
     message(STATUS "firewild: CUDA backend ENABLED")
 else()
     message(STATUS "firewild: CUDA backend disabled (set -DFIREWILD_ENABLE_CUDA=ON once nvcc is installed)")

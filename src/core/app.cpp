@@ -19,6 +19,9 @@
 #include "sim/serial_sim.h"
 #include "sim/spread.h"
 #include "sim/thread_sim.h"
+#ifdef FIREWILD_HAS_CUDA
+#include "sim/cuda_sim.h"
+#endif
 
 namespace fw {
 
@@ -46,6 +49,13 @@ bool App::init(GLFWwindow* window, float aspect) {
         if (gpu->ok()) m_backends.push_back(std::move(gpu));
         else std::fprintf(stderr, "[app] compute backend unavailable, skipping\n");
     }
+#ifdef FIREWILD_HAS_CUDA
+    {
+        auto cuda = std::make_unique<CudaSimulation>();
+        if (cuda->ok()) m_backends.push_back(std::move(cuda));
+        else std::fprintf(stderr, "[app] CUDA backend unavailable, skipping\n");
+    }
+#endif
 
     if (!m_shader.load(asset("shaders/tree.vert"), asset("shaders/tree.frag")) ||
         !m_meshShader.load(asset("shaders/mesh.vert"), asset("shaders/mesh.frag"))) {
@@ -112,6 +122,15 @@ void App::rebuildInstances() {
         m_instancesDirty = false;
         return;
     }
+#ifdef FIREWILD_HAS_CUDA
+    if (auto* gpu = dynamic_cast<CudaSimulation*>(m_backends[m_backend].get())) {
+        int count = gpu->buildInstances(m_grid, m_renderer.instanceBuffer(),
+                                        m_renderer.capacity(), m_spacing, ox, oz, m_params);
+        m_renderer.setCount(count);
+        m_instancesDirty = false;
+        return;
+    }
+#endif
 
     m_instances.clear();
     m_instances.reserve(m_grid.count());
