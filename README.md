@@ -69,7 +69,8 @@ auto-registers at startup only if a CUDA device is present.
   in orbit, at the point you're looking at). Pins are listed in the panel with a
   *clear* button.
 - **Wildlife:** a herd of deer wanders the terrain and **flees the fire** when it
-  gets close; toggle them and set the herd size in the panel.
+  gets close — but any that are overtaken are caught, collapse, and char to ash.
+  Toggle them, set the herd size, and watch the "fleeing / perished" tally.
 - Panel: pick the compute **Backend**, **Play/Pause/Step**, **Benchmark backend**
   (fair, non-destructive timing of the current backend), **Sweep all backends →
   CSV**, ignite, tune wind / slope / base probability / burn time / grid size,

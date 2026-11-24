@@ -107,6 +107,8 @@ private:
         float scale = 1.0f;
         glm::vec3 tint{1.0f};   // per-animal colour multiplier
         bool fleeing = false;
+        bool alive = true;
+        float deadT = 0.0f;     // seconds since caught by the fire
     };
     std::vector<Animal> m_animals;
     MeshData m_animalMesh;
@@ -114,6 +116,7 @@ private:
     Shader m_animalShader;
     bool m_showAnimals = true;
     int m_animalCount = 40;
+    int m_deerLost = 0;         // how many have perished in the current herd
 
     // World / generation controls.
     int m_pendingW = 256;

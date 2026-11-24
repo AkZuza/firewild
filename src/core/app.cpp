@@ -274,6 +274,7 @@ void App::spawnAnimals() {
         a.speed = 2.5f;
         m_animals.push_back(a);
     }
+    m_deerLost = 0;
 }
 
 void App::updateAnimals(float dt) {
@@ -286,7 +287,19 @@ void App::updateAnimals(float dt) {
         int cz = std::clamp(static_cast<int>(std::lround((wz + oz) / m_spacing)), 0, m_grid.H - 1);
         return m_grid.terrain[m_grid.idx(cx, cz)];
     };
+    auto burningAround = [&](int cx, int cz, int rad) {
+        for (int dz = -rad; dz <= rad; ++dz)
+            for (int dx = -rad; dx <= rad; ++dx) {
+                int gx = cx + dx, gz = cz + dz;
+                if (gx < 0 || gz < 0 || gx >= m_grid.W || gz >= m_grid.H) continue;
+                if (static_cast<Cell>(st[m_grid.idx(gx, gz)]) == Cell::Burning) return true;
+            }
+        return false;
+    };
+
     for (Animal& a : m_animals) {
+        if (!a.alive) { a.deadT += dt; continue; }  // carcass: just age it
+
         int cx = std::clamp(static_cast<int>(std::lround((a.pos.x + ox) / m_spacing)), 0, m_grid.W - 1);
         int cz = std::clamp(static_cast<int>(std::lround((a.pos.z + oz) / m_spacing)), 0, m_grid.H - 1);
 
@@ -338,7 +351,22 @@ void App::updateAnimals(float dt) {
         }
         a.pos.y = terrainHeightAt(a.pos.x, a.pos.z);
         a.phase += dt;
+
+        // Caught in the blaze: if fire reaches the deer's own cell, it dies.
+        int ncx = std::clamp(static_cast<int>(std::lround((a.pos.x + ox) / m_spacing)), 0, m_grid.W - 1);
+        int ncz = std::clamp(static_cast<int>(std::lround((a.pos.z + oz) / m_spacing)), 0, m_grid.H - 1);
+        if (burningAround(ncx, ncz, 1)) {
+            a.alive = false;
+            a.deadT = 0.0f;
+            a.speed = 0.0f;
+            ++m_deerLost;
+        }
     }
+
+    // Remove carcasses once they have fully charred and sunk away.
+    m_animals.erase(std::remove_if(m_animals.begin(), m_animals.end(),
+                                   [](const Animal& a) { return !a.alive && a.deadT > 5.0f; }),
+                    m_animals.end());
 }
 
 void App::drawAnimals(const glm::mat4& view, const glm::mat4& proj,
@@ -353,14 +381,25 @@ void App::drawAnimals(const glm::mat4& view, const glm::mat4& proj,
     m_animalShader.setVec3("uFogColor", fog);
     for (const Animal& a : m_animals) {
         // Bob up and down a little while moving to fake a gait.
-        float bob = std::sin(m_time * 8.0f + a.phase * 6.2831853f) * 0.05f *
-                    std::min(a.speed / 6.0f, 1.0f);
+        float bob = a.alive ? std::sin(m_time * 8.0f + a.phase * 6.2831853f) * 0.05f *
+                                  std::min(a.speed / 6.0f, 1.0f)
+                            : 0.0f;
+        float shrink = a.alive ? 1.0f : (1.0f - glm::smoothstep(4.0f, 5.0f, a.deadT));
         glm::mat4 M(1.0f);
         M = glm::translate(M, a.pos + glm::vec3(0.0f, bob, 0.0f));
         M = glm::rotate(M, -a.heading, glm::vec3(0, 1, 0));
-        M = glm::scale(M, glm::vec3(a.scale));
+        if (!a.alive) {
+            float fall = std::min(a.deadT / 0.6f, 1.0f) * 1.45f;  // collapse onto its side
+            M = glm::rotate(M, fall, glm::vec3(1, 0, 0));
+        }
+        M = glm::scale(M, glm::vec3(a.scale * shrink));
         m_animalShader.setMat4("uModel", M);
-        m_animalShader.setVec3("uTint", a.tint);
+
+        // Dead deer char from their coat colour toward black.
+        glm::vec3 tint = a.alive ? a.tint
+                                 : glm::mix(a.tint, glm::vec3(0.09f, 0.07f, 0.06f),
+                                            std::min(a.deadT * 1.6f, 1.0f));
+        m_animalShader.setVec3("uTint", tint);
         m_animalRenderer.draw();
     }
 }
@@ -953,9 +992,11 @@ void App::ui() {
     ImGui::SameLine();
     if (ImGui::SmallButton("respawn")) spawnAnimals();
     int fleeing = 0;
-    for (const Animal& a : m_animals) if (a.fleeing) ++fleeing;
+    for (const Animal& a : m_animals) if (a.alive && a.fleeing) ++fleeing;
     if (fleeing > 0)
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%d fleeing the fire!", fleeing);
+    if (m_deerLost > 0)
+        ImGui::TextColored(ImVec4(0.55f, 0.55f, 0.55f, 1.0f), "%d perished in the fire", m_deerLost);
 
     ImGui::SeparatorText("World");
     ImGui::TextDisabled("Q/E relief (orbit)");
