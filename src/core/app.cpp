@@ -148,8 +148,14 @@ void App::rebuildInstances() {
         for (int x = 0; x < W; ++x) {
             const int i = m_grid.idx(x, y);
             if (static_cast<Cell>(st[i]) == Cell::Empty) continue;
+            // Scatter each tree within its cell so the forest isn't a rigid
+            // grid. Deterministic per cell and matched in the GPU/CUDA instance
+            // builders, so the look is identical across backends.
+            float jx = (rand01(x, y, 0u, 0x1234u) - 0.5f) * m_spacing * 0.8f;
+            float jz = (rand01(x, y, 0u, 0x9abcu) - 0.5f) * m_spacing * 0.8f;
             InstanceData d;
-            d.offset = glm::vec3(x * m_spacing - ox, m_grid.terrain[i], y * m_spacing - oz);
+            d.offset = glm::vec3(x * m_spacing - ox + jx, m_grid.terrain[i],
+                                 y * m_spacing - oz + jz);
             d.scale = glm::vec2(m_grid.treeHeight[i], 0.55f);
             d.state = static_cast<float>(st[i]);
             float denom = ignite_fuel(m_grid, m_params, i);

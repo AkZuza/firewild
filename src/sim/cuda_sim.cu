@@ -122,10 +122,14 @@ __global__ void build_instances(const float* terrain, const float* treeH,
     float denom = burnTime * (0.5f + de) * (0.5f + 0.5f * th);
     float burn  = denom > 0.0f ? fminf(fmaxf(fuelIn[gid] / denom, 0.0f), 1.0f) : 0.0f;
 
+    // Per-tree scatter within the cell (matches the CPU/GLSL instance builders).
+    float jx = (rand01(x, y, 0u, 0x1234u) - 0.5f) * spacing * 0.8f;
+    float jz = (rand01(x, y, 0u, 0x9abcu) - 0.5f) * spacing * 0.8f;
+
     uint32_t b = slot * 7u;
-    inst[b + 0] = (float)x * spacing - ox;
+    inst[b + 0] = (float)x * spacing - ox + jx;
     inst[b + 1] = terrain[gid];
-    inst[b + 2] = (float)y * spacing - oz;
+    inst[b + 2] = (float)y * spacing - oz + jz;
     inst[b + 3] = th;
     inst[b + 4] = 0.55f;
     inst[b + 5] = (float)s;

@@ -27,6 +27,18 @@ uniform int   uCapacity;   // instance buffer capacity (cells); guards overflow
 
 const uint EMPTY = 3u;
 
+// Same integer hash as sim/spread.h, so the per-tree scatter below matches the
+// CPU and CUDA instance builders exactly.
+uint hash_u32(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16; return x;
+}
+float rand01(int x, int y, uint seed) {
+    uint h = hash_u32(uint(x) * 73856093u ^ uint(y) * 19349663u ^ seed);
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+
 void main() {
     uint gid = gl_GlobalInvocationID.x;
     uint n = uint(uW) * uint(uH);
@@ -48,10 +60,14 @@ void main() {
     float denom = uBurnTime * (0.5 + de) * (0.5 + 0.5 * th);
     float burn  = denom > 0.0 ? clamp(fuelIn[gid] / denom, 0.0, 1.0) : 0.0;
 
+    // Per-tree scatter within the cell (matches the CPU/CUDA builders).
+    float jx = (rand01(x, y, 0x1234u) - 0.5) * uSpacing * 0.8;
+    float jz = (rand01(x, y, 0x9abcu) - 0.5) * uSpacing * 0.8;
+
     uint b = slot * 7u;
-    inst[b + 0u] = float(x) * uSpacing - uOx;  // offset.x
-    inst[b + 1u] = terrain[gid];               // offset.y
-    inst[b + 2u] = float(y) * uSpacing - uOz;  // offset.z
+    inst[b + 0u] = float(x) * uSpacing - uOx + jx;  // offset.x
+    inst[b + 1u] = terrain[gid];                    // offset.y
+    inst[b + 2u] = float(y) * uSpacing - uOz + jz;  // offset.z
     inst[b + 3u] = th;                         // scale.x (height)
     inst[b + 4u] = 0.55;                       // scale.y (radius)
     inst[b + 5u] = float(s);                   // state
