@@ -44,6 +44,15 @@ struct GridSnapshot {
 GridSnapshot snapshot_grid(const Grid& g);
 void restore_grid(Grid& g, const GridSnapshot& s);
 
+// Compulsory DRAM traffic for one step, in bytes: each per-cell array touched
+// once (the 3-row stencil stays cache-resident on a row-major sweep, so neighbour
+// reads are not counted again). Reads the two dynamic + four static fields and
+// writes the two dynamic fields. The GPU stores state as uint32 in its SSBO vs.
+// uint8 on the host, so its traffic per cell is higher -- this is why the model
+// is backend-aware. Achieved bandwidth = this / step time; comparing it to the
+// hardware's peak shows the automaton is memory-bandwidth-bound.
+double modeled_step_bytes(int cells, bool gpu);
+
 // FNV-1a hash of the grid's current dynamic state (state + fuel). Two backends
 // that computed the same thing produce the same checksum; this is what lets the
 // sweep double as a cross-backend determinism check.
@@ -69,6 +78,7 @@ struct BenchResult {
     double mcellsPerSec = 0.0; // from the median
     double speedup = 0.0;      // vs. the serial baseline at this size (sweep only)
     double imbalance = 0.0;    // thread-pool max/mean worker time (0 = n/a)
+    double achievedGBs = 0.0;  // modeled DRAM traffic / median time (GB/s)
     uint64_t checksum = 0;     // final-state hash after measureSteps (determinism)
     bool  gpuTimed = false;    // true -> times are GPU kernel time, not wall time
 };
@@ -94,5 +104,23 @@ std::vector<BenchResult> run_sweep(const std::vector<ISimulation*>& backends,
 // Append results to an open-able CSV path (header written if the file is new).
 // Returns false if the file could not be opened.
 bool write_csv(const std::string& path, const std::vector<BenchResult>& rows);
+
+// Cross-backend determinism check. One row per backend.
+struct VerifyResult {
+    std::string backend;
+    int diffCells = 0;        // cells whose discrete state differs from serial
+    float maxFuelDiff = 0.0f; // largest |fuel - reference fuel|
+    uint64_t checksum = 0;    // this backend's final-grid checksum
+    bool match = false;       // diffCells == 0 -> deterministic agreement
+};
+
+// Run every backend `steps` steps from g's current state and compare each final
+// grid against the serial reference. Non-destructive (g is restored). diffCells
+// == 0 means the backend reproduced the serial result exactly; maxFuelDiff can
+// be a tiny nonzero on the GPU (libm float differences) even when every discrete
+// state agrees -- which is exactly the nuance the README's determinism claim
+// turns on, now checkable at the click of a button.
+std::vector<VerifyResult> verify_backends(const std::vector<ISimulation*>& backends,
+                                          Grid& g, const SimParams& p, int steps);
 
 } // namespace fw

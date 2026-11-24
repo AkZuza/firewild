@@ -12,8 +12,9 @@ int main() {
     fw::App app;
     if (!app.init(window.handle(), window.aspect())) return 1;
 
-    // Headless benchmark mode: run the sweep, write CSV, and exit.
+    // Headless modes: run the benchmark sweep or determinism check and exit.
     if (app.runEnvSweep()) return 0;
+    if (app.runEnvVerify()) return 0;
 
     auto last = std::chrono::steady_clock::now();
     while (window.running()) {

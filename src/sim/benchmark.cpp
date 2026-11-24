@@ -68,6 +68,16 @@ void restore_grid(Grid& g, const GridSnapshot& s) {
     g.tick = s.tick;
 }
 
+double modeled_step_bytes(int cells, bool gpu) {
+    // Per cell: read state + fuel + terrain + treeHeight + moisture + density;
+    // write state + fuel. state is 1 B on the host (uint8) but 4 B in the GPU
+    // SSBO (uint32); every other field is a 4-byte float.
+    const int stateB = gpu ? 4 : 1;
+    const int readB  = stateB + 4 /*fuel*/ + 4 + 4 + 4 + 4 /*4 static floats*/;
+    const int writeB = stateB + 4 /*fuel*/;
+    return static_cast<double>(cells) * (readB + writeB);
+}
+
 uint64_t checksum_grid(const Grid& g) {
     uint64_t h = 1469598103934665603ull;  // FNV offset basis
     const int n = g.count();
@@ -145,6 +155,9 @@ BenchResult benchmark_backend(ISimulation& sim, Grid& g, const SimParams& p,
                          ? static_cast<double>(g.count()) / (r.medianMs / 1000.0) / 1e6
                          : 0.0;
     r.imbalance = imbalance;
+    r.achievedGBs = r.medianMs > 0.0
+                        ? modeled_step_bytes(g.count(), gpuTimed) / (r.medianMs / 1000.0) / 1e9
+                        : 0.0;
     r.checksum = checksum;
     r.gpuTimed = gpuTimed;
     return r;
@@ -187,20 +200,63 @@ std::vector<BenchResult> run_sweep(const std::vector<ISimulation*>& backends,
     return out;
 }
 
+std::vector<VerifyResult> verify_backends(const std::vector<ISimulation*>& backends,
+                                          Grid& g, const SimParams& p, int steps) {
+    std::vector<VerifyResult> out;
+    const GridSnapshot snap = snapshot_grid(g);
+    const int n = g.count();
+
+    // Serial reference: advance a fresh serial kernel from the snapshot and
+    // keep its final state/fuel to diff every backend against.
+    SerialSimulation ref;
+    restore_grid(g, snap);
+    for (int i = 0; i < steps; ++i) ref.step(g, p);
+    const std::vector<uint8_t> refState(g.curState(), g.curState() + n);
+    const std::vector<float>   refFuel(g.curFuel(), g.curFuel() + n);
+
+    for (ISimulation* sim : backends) {
+        restore_grid(g, snap);
+        sim->notifyStateChanged();  // GPU: re-upload the restored start state
+        for (int i = 0; i < steps; ++i) sim->step(g, p);
+        sim->syncToHost(g);
+
+        const uint8_t* s = g.curState();
+        const float* fu = g.curFuel();
+        int diff = 0;
+        float maxFuel = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            if (s[i] != refState[i]) ++diff;
+            float d = std::fabs(fu[i] - refFuel[i]);
+            if (d > maxFuel) maxFuel = d;
+        }
+
+        VerifyResult r;
+        r.backend = sim->name();
+        r.diffCells = diff;
+        r.maxFuelDiff = maxFuel;
+        r.checksum = checksum_grid(g);
+        r.match = (diff == 0);
+        out.push_back(r);
+    }
+
+    restore_grid(g, snap);  // leave the live grid untouched
+    return out;
+}
+
 bool write_csv(const std::string& path, const std::vector<BenchResult>& rows) {
     std::FILE* f = std::fopen(path.c_str(), "w");
     if (!f) return false;
     std::fprintf(f,
                  "backend,width,height,cells,threads,trials,measure_steps,"
                  "mean_ms,median_ms,stddev_ms,min_ms,mcells_per_s,speedup_vs_serial,"
-                 "imbalance,gpu_timed,checksum\n");
+                 "imbalance,achieved_gb_s,gpu_timed,checksum\n");
     for (const auto& r : rows) {
         std::fprintf(f,
-                     "%s,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.3f,%.4f,%.3f,%d,%llu\n",
+                     "%s,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.3f,%.4f,%.3f,%.2f,%d,%llu\n",
                      r.backend.c_str(), r.width, r.height, r.width * r.height,
                      r.threads, r.trials, r.measureSteps, r.meanMs, r.medianMs,
                      r.stddevMs, r.minMs, r.mcellsPerSec, r.speedup, r.imbalance,
-                     r.gpuTimed ? 1 : 0,
+                     r.achievedGBs, r.gpuTimed ? 1 : 0,
                      static_cast<unsigned long long>(r.checksum));
     }
     std::fclose(f);

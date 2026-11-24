@@ -175,6 +175,54 @@ void App::runBenchmark() {
     m_instancesDirty = true;
 }
 
+void App::runVerify() {
+    // Compare every backend against the serial reference on the live grid, from
+    // an identical snapshot. Non-destructive: the scene is restored afterwards.
+    std::vector<ISimulation*> sims;
+    sims.reserve(m_backends.size());
+    for (auto& b : m_backends) sims.push_back(b.get());
+    m_verify = verify_backends(sims, m_grid, m_params, m_verifySteps);
+    m_backends[m_backend]->notifyStateChanged();  // grid was restored to snapshot
+    m_instancesDirty = true;
+}
+
+bool App::runEnvVerify() {
+    const char* env = std::getenv("FIREWILD_VERIFY");
+    if (!env) return false;
+
+    int size = std::atoi(env);
+    if (size < 8) size = 512;  // "1"/empty -> default
+
+    // Build a throwaway world and prime a developed fire so the check exercises
+    // real spread, then verify every backend against the serial reference.
+    Grid g;
+    generate(g, size, size, m_worldSeed);
+    reset_state(g);
+    ignite(g, size / 2, size / 2, m_params);
+    SerialSimulation primer;
+    for (int i = 0; i < 60; ++i) primer.step(g, m_params);
+
+    std::vector<ISimulation*> sims;
+    for (auto& b : m_backends) { b->notifyWorldChanged(); sims.push_back(b.get()); }
+    auto rows = verify_backends(sims, g, m_params, m_verifySteps);
+
+    std::printf("[verify] %d^2 grid, %d steps from a primed fire:\n", size, m_verifySteps);
+    std::printf("%-22s %10s %14s %18s  %s\n",
+                "backend", "diffCells", "maxFuelDiff", "checksum", "match");
+    bool allMatch = true;
+    for (const auto& r : rows) {
+        std::printf("%-22s %10d %14.3g %18llx  %s\n",
+                    r.backend.c_str(), r.diffCells, r.maxFuelDiff,
+                    static_cast<unsigned long long>(r.checksum),
+                    r.match ? "yes" : "NO");
+        allMatch = allMatch && r.match;
+    }
+    std::printf("[verify] %s\n", allMatch
+                    ? "all backends reproduce the serial reference exactly."
+                    : "MISMATCH: a backend diverged from serial.");
+    return true;
+}
+
 bool App::runEnvSweep() {
     const char* env = std::getenv("FIREWILD_SWEEP");
     if (!env) return false;
@@ -224,13 +272,13 @@ void App::runSweep() {
         m_sweepStatus = "wrote " + std::to_string(m_sweep.size()) + " rows to " + csv;
         std::printf("[bench] %s\n", m_sweepStatus.c_str());
         // Echo a compact table to stdout for logs/screenshots.
-        std::printf("%-22s %6s %8s %8s %8s %8s %9s\n",
-                    "backend", "grid", "med_ms", "stddev", "Mcell/s", "speedup",
-                    "imbalance");
+        std::printf("%-22s %6s %8s %8s %8s %8s %8s %9s\n",
+                    "backend", "grid", "med_ms", "stddev", "Mcell/s", "GB/s",
+                    "speedup", "imbalance");
         for (const auto& r : m_sweep) {
-            std::printf("%-22s %6d %8.3f %8.3f %8.1f %7.2fx",
+            std::printf("%-22s %6d %8.3f %8.3f %8.1f %8.1f %7.2fx",
                         r.backend.c_str(), r.width, r.medianMs, r.stddevMs,
-                        r.mcellsPerSec, r.speedup);
+                        r.mcellsPerSec, r.achievedGBs, r.speedup);
             if (r.imbalance > 0.0) std::printf(" %8.2fx\n", r.imbalance);
             else                   std::printf(" %9s\n", "-");
         }
@@ -414,8 +462,9 @@ void App::ui() {
         const BenchResult& r = m_benchResult;
         ImGui::Text("median %.3f ms  (+/- %.3f, min %.3f)%s",
                     r.medianMs, r.stddevMs, r.minMs, r.gpuTimed ? "  [GPU]" : "");
-        ImGui::Text("%.1f M cells/s   checksum %016llx",
-                    r.mcellsPerSec, static_cast<unsigned long long>(r.checksum));
+        ImGui::Text("%.1f M cells/s   %.1f GB/s (modeled)",
+                    r.mcellsPerSec, r.achievedGBs);
+        ImGui::Text("checksum %016llx", static_cast<unsigned long long>(r.checksum));
     }
     if (ImGui::Button("Sweep all backends -> CSV")) runSweep();
     if (ImGui::IsItemHovered())
@@ -423,6 +472,36 @@ void App::ui() {
                           "fire. Writes firewild_bench.csv (speedup + determinism\n"
                           "checksum per row). Takes a few seconds.");
     if (!m_sweepStatus.empty()) ImGui::TextWrapped("%s", m_sweepStatus.c_str());
+    ImGui::SeparatorText("Determinism");
+    ImGui::SliderInt("verify steps", &m_verifySteps, 10, 300);
+    if (ImGui::Button("Verify all backends")) runVerify();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Run every backend %d steps from the live state and diff\n"
+                          "against the serial reference. diff = 0 means identical.",
+                          m_verifySteps);
+    if (!m_verify.empty()) {
+        if (ImGui::BeginTable("verify", 4,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("backend");
+            ImGui::TableSetupColumn("diff cells");
+            ImGui::TableSetupColumn("max fuel d");
+            ImGui::TableSetupColumn("match");
+            ImGui::TableHeadersRow();
+            for (const auto& r : m_verify) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(r.backend.c_str());
+                ImGui::TableNextColumn(); ImGui::Text("%d", r.diffCells);
+                ImGui::TableNextColumn(); ImGui::Text("%.3g", r.maxFuelDiff);
+                ImGui::TableNextColumn();
+                if (r.match) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "yes");
+                else         ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.4f, 1.0f), "NO");
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("diff = cells differing from serial; fuel d may be a"
+                            " tiny GPU float delta");
+    }
+
     if (!m_sweep.empty()) {
         // Compact results table; matching checksums across a size = agreement.
         if (ImGui::BeginTable("sweep", 4,

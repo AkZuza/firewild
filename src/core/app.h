@@ -29,6 +29,11 @@ public:
     // FIREWILD_SWEEP=256,512,1024; "1" uses the default sizes.
     bool runEnvSweep();
 
+    // If FIREWILD_VERIFY is set (optionally a grid size, e.g. =512), run the
+    // cross-backend determinism check once, print the result, and return true so
+    // the caller can exit. A reproducible pass/fail for scripts and CI.
+    bool runEnvVerify();
+
     void handleInput(float dt, bool uiWantsMouse, double scroll);
     void update(float dt);
     void render(float aspect);
@@ -41,6 +46,7 @@ private:
     void stepOnce();          // one timed simulation tick
     void runBenchmark();      // fair, non-destructive timing of the current backend
     void runSweep();          // all backends x grid sizes -> CSV + speedup table
+    void runVerify();         // cross-backend determinism check on the live grid
 
     GLFWwindow* m_window = nullptr;
 
@@ -93,6 +99,8 @@ private:
     std::vector<BenchResult> m_sweep;     // last full sweep
     std::string m_sweepStatus;            // UI line (CSV path / error)
     std::vector<int> m_sweepSizes = {256, 512, 1024};
+    std::vector<VerifyResult> m_verify;   // last determinism check
+    int m_verifySteps = 50;
 
     // Mouse drag state.
     bool m_dragging = false;
