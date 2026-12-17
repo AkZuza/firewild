@@ -1,4 +1,7 @@
 build
+build-cuda
+firewild_bench.csv
 compile_commands.json
 .cache
 imgui.ini
+*.zip
